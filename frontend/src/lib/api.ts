@@ -4,7 +4,9 @@
    real backend and throws ApiError on failure; there are no local
    fallbacks or invented responses. */
 
-const API_BASE = import.meta.env.VITE_API_URL ?? 'http://localhost:8001';
+/* Same-origin by default (frontend + API share one Vercel deployment);
+   local dev sets VITE_API_URL=http://localhost:8001 in .env.local. */
+const API_BASE = import.meta.env.VITE_API_URL || '';
 
 export class ApiError extends Error {
   status: number;

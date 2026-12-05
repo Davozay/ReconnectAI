@@ -223,7 +223,7 @@ Create an account → Complete onboarding → Add a memory or photograph
 | Auth | Supabase Auth | Email/password, sessions, JWTs; backend verifies via JWKS |
 | Realtime | Supabase Realtime | Live messages, likes, comments, notifications |
 | Storage | Supabase Storage (private) | `profile-photos`, `memory-photos`, `chat-attachments`, `story-media` buckets |
-| Deployment | Vercel | Frontend hosting with SPA rewrites |
+| Deployment | Vercel | Full-stack hosting: Vite SPA + FastAPI serverless function, same origin |
 | Dev tools | ESLint, tsc, pytest | Lint, typecheck, and backend test suite |
 | HTTP/Auth libs | httpx, PyJWT, cryptography | JWKS verification, signed flows |
 
@@ -243,7 +243,7 @@ flowchart LR
         RT["Realtime\nmessages, likes,\ncomments, notifs"]
     end
 
-    subgraph API["FastAPI backend (Uvicorn)"]
+    subgraph API["FastAPI backend (Uvicorn locally, serverless on Vercel)"]
         DET["/api/detective\nanalyze, analyze-photo,\nconfirm, rescue/*"]
         SHD["/api/shield\nprofile, requests,\nblocks, reports"]
         LIM["Rate limits +\nJWT verification"]
@@ -348,6 +348,31 @@ python -m pytest -q
 Set `VITE_API_URL=http://localhost:8001` in `frontend/.env.local` and make
 sure the backend's `CORS_ORIGINS` includes `http://localhost:5173`. Then
 register at `/signup`, confirm via inbox, and log in.
+
+## Deployment (Vercel)
+
+One Vercel project hosts the whole stack: the root
+[`vercel.json`](vercel.json) builds the Vite SPA from `frontend/` and serves
+the FastAPI app as a Python serverless function via
+[`api/index.py`](api/index.py). `/api/*` and `/health` route to the function;
+everything else serves the SPA, so the browser calls its own origin and no
+`VITE_API_URL` is needed in production.
+
+1. Push this repo, then create (or reuse) a Vercel project with the **Root
+   Directory set to the repository root** (`.`).
+2. In the Vercel dashboard (**Settings → Environment Variables**), add the
+   backend variables from
+   [`backend/.env.example`](backend/.env.example) (`META_MODEL_API_KEY`,
+   `SUPABASE_URL`, `CORS_ORIGINS=https://<your-app>.vercel.app`, …) plus
+   `VITE_SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_KEY` for the frontend
+   build. Omit `VITE_API_URL` entirely for same-origin API calls.
+3. Deploy. Verify `https://<your-app>.vercel.app/health` returns
+   `{"status": "ok", ...}` and the Detective page reports the API as live.
+
+Notes: serverless functions allow 60 s max duration and ~4.5 MB request
+bodies on the Hobby plan (photo analysis measures ~35 s, so it fits, but
+large uploads may need client-side compression). The in-memory Shield store
+and rate limiter reset between invocations — see Future Improvements.
 
 ## Environment Variables
 
@@ -459,8 +484,10 @@ Planned — **not yet implemented**:
 
 - Live AI matching of confirmed clues against the real member directory
   (powering `/matches` and `/discover`, which are honestly empty today).
-- Persistent Shield store (currently in-memory; resets on backend restart).
-- Hosted backend deployment configuration (Docker / managed Python host).
+- Persistent Shield store (currently in-memory; resets between serverless
+  invocations — profiles, requests, and rate limits don't survive).
+- Client-side photo compression before upload (Vercel functions cap
+  request bodies at ~4.5 MB).
 - Push notifications and email digests for reconnection activity.
 - Multi-photo memory posts and richer story effects.
 - Expanded moderation tooling and community analytics.
@@ -489,7 +516,7 @@ Meta-powered Memory Detective to the Supabase-backed social platform.
   backbone.
 - [FastAPI](https://fastapi.tiangolo.com), [React](https://react.dev),
   [Vite](https://vite.dev) — the application frameworks.
-- [Vercel](https://vercel.com) — frontend hosting.
+- [Vercel](https://vercel.com) — full-stack hosting (SPA + Python API).
 - The open-source maintainers behind Pydantic, the OpenAI Python SDK,
   react-router, Framer Motion, and Lucide icons.
 
