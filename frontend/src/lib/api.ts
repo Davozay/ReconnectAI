@@ -162,8 +162,10 @@ export interface MatchesResponse {
 
 export async function getStatus(): Promise<StatusResponse | null> {
   try {
+    // Generous timeout: a cold serverless function needs ~10-15s to boot
+    // Python + deps, and giving up early would wrongly report "unavailable".
     const res = await fetch(`${API_BASE}/api/detective/status`, {
-      signal: AbortSignal.timeout(3000),
+      signal: AbortSignal.timeout(25000),
     });
     if (!res.ok) return null;
     return (await res.json()) as StatusResponse;
