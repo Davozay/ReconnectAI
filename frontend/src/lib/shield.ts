@@ -128,8 +128,10 @@ function json(body: unknown): RequestInit {
 
 export async function getShieldStatus(): Promise<ShieldStatus | null> {
   try {
+    // Generous timeout: a cold serverless function needs ~10-15s to boot,
+    // and giving up early would wrongly report Shield as unavailable.
     const res = await fetch(`${API_BASE}/api/shield/status`, {
-      signal: AbortSignal.timeout(3000),
+      signal: AbortSignal.timeout(25000),
     });
     if (!res.ok) return null;
     return (await res.json()) as ShieldStatus;
