@@ -6,7 +6,25 @@
 
 /* Same-origin by default (frontend + API share one Vercel deployment);
    local dev sets VITE_API_URL=http://localhost:8001 in .env.local. */
-const API_BASE = import.meta.env.VITE_API_URL || '';
+export function resolveApiBase(): string {
+  const raw = import.meta.env.VITE_API_URL || '';
+  if (!raw) return '';
+  try {
+    const apiHost = new URL(raw).hostname;
+    const pageHost = window.location.hostname;
+    const pageIsLocal = pageHost === 'localhost' || pageHost === '127.0.0.1';
+    const apiIsLocal = apiHost === 'localhost' || apiHost === '127.0.0.1';
+    // A localhost API baked into a deployed page can never work — it would
+    // call the visitor's own machine. Fall back to same-origin instead of
+    // a stale dashboard value.
+    if (apiIsLocal && !pageIsLocal) return '';
+  } catch {
+    return '';
+  }
+  return raw;
+}
+
+const API_BASE = resolveApiBase();
 
 export class ApiError extends Error {
   status: number;

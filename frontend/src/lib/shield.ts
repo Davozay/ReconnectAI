@@ -4,13 +4,12 @@
    server-side via JWKS). Otherwise the server's explicit demo identity
    (X-Demo-User) is used — never a verified login. */
 
-import { ApiError } from './api';
+import { ApiError, resolveApiBase } from './api';
 import { supabase } from './supabase';
 import type { SessionUser } from '../context/auth-context';
 
-/* Same-origin by default (frontend + API share one Vercel deployment);
-   local dev sets VITE_API_URL=http://localhost:8001 in .env.local. */
-const API_BASE = import.meta.env.VITE_API_URL || '';
+/* Same-origin by default; see resolveApiBase in ./api. */
+const API_BASE = resolveApiBase();
 
 export interface ShieldStatus {
   enabled: boolean;
