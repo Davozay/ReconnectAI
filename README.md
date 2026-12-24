@@ -216,6 +216,7 @@ Create an account → Complete onboarding → Add a memory or photograph
 |---|---|---|
 | Frontend | React 19 + TypeScript | App UI, routing (react-router-dom), animations (framer-motion), icons (lucide-react) |
 | Build | Vite | Dev server, TypeScript build, production bundling |
+| Mobile | Expo SDK 58 + React Native | Native iOS/Android app in `mobile/` — same Supabase + FastAPI backend, full screen parity |
 | Backend | FastAPI (Python) + Uvicorn | REST API: Memory Detective + ReConnect Shield routes |
 | Validation | Pydantic v2 | Request/response schemas, AI-output parsing |
 | AI/ML | Meta Model API — Muse Spark 1.3 | Vision + text clue extraction via OpenAI-compatible SDK |
@@ -284,6 +285,16 @@ leaves the server.
 Or try the live app itself:
 **[thereconnect-ai.vercel.app](https://thereconnect-ai.vercel.app/)** — the
 Memory Detective works without signing in.
+
+## Mobile App
+
+A native iOS/Android version lives in [`mobile/`](mobile/README.md),
+built with Expo + React Native + TypeScript. It uses the same Supabase
+project and FastAPI backend as the web app, so everything stays in sync,
+and covers every web screen: feed, Memory Detective, Discover, memories,
+connections, communities, messages, notifications, profile, settings, and
+moderation. Setup takes three steps — see the
+[mobile README](mobile/README.md) for env vars and run commands.
 
 ## Getting Started
 

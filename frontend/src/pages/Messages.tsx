@@ -7,7 +7,7 @@ import {
   Check,
   CheckCheck,
   Flag,
-  ImagePlus,
+  Image as ImageIcon,
   LoaderCircle,
   Pencil,
   Search,
@@ -1339,16 +1339,16 @@ export default function Messages() {
               <form className="msg-composer" onSubmit={(e) => send(e)}>
                 <button
                   type="button"
-                  className="icon-btn"
+                  className="msg-ig-btn"
                   onClick={() => fileRef.current?.click()}
                   disabled={uploading || sending}
                   aria-label="Share a photo"
                   data-tooltip="Share a photo"
                 >
                   {uploading ? (
-                    <LoaderCircle size={17} className="spin" aria-hidden="true" />
+                    <LoaderCircle size={22} className="spin" aria-hidden="true" />
                   ) : (
-                    <ImagePlus size={17} aria-hidden="true" />
+                    <ImageIcon size={26} strokeWidth={1.8} aria-hidden="true" />
                   )}
                 </button>
                 <input
@@ -1365,13 +1365,13 @@ export default function Messages() {
                 />
                 <button
                   type="button"
-                  className="icon-btn"
+                  className="msg-ig-btn"
                   onClick={() => setShowEmoji((v) => !v)}
                   aria-label="Add emoji"
                   aria-expanded={showEmoji}
                   data-tooltip="Add emoji"
                 >
-                  <Smile size={17} aria-hidden="true" />
+                  <Smile size={26} strokeWidth={1.8} aria-hidden="true" />
                 </button>
                 <textarea
                   className="msg-input"
@@ -1396,9 +1396,9 @@ export default function Messages() {
                   data-tooltip={sending ? 'Sending message' : 'Send message'}
                 >
                   {sending ? (
-                    <LoaderCircle size={17} className="spin" aria-hidden="true" />
+                    <LoaderCircle size={22} className="spin" aria-hidden="true" />
                   ) : (
-                    <Send size={17} aria-hidden="true" />
+                    <Send size={26} strokeWidth={1.8} aria-hidden="true" />
                   )}
                 </button>
                 {showEmoji && (

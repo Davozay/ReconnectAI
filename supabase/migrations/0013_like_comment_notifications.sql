@@ -7,11 +7,15 @@
 -- notifications directly, and comment contents never enter notifications
 -- (related_entity_id carries the memory id only).
 
+-- NOTE (2026-12-22): 'story_like' is included here (not just in 0020)
+-- because the hosted DB already held such rows before 0013 was first
+-- applied; without it the push fails on its own newer data. 0020 re-affirms
+-- the same 7-value list. Safe: 0013 was never recorded in any history.
 alter table public.notifications drop constraint if exists notifications_notification_type_check;
 alter table public.notifications add constraint notifications_notification_type_check
   check (notification_type in (
     'reconnection_request', 'reconnection_accepted', 'new_message',
-    'message_reaction', 'memory_like', 'memory_comment'
+    'message_reaction', 'memory_like', 'memory_comment', 'story_like'
   ));
 
 create or replace function public.notify_memory_like()

@@ -191,13 +191,13 @@ export async function listConversations(): Promise<ConversationPreview[]> {
 
   const { data: mine, error: mineErr } = await db
     .from('conversation_participants')
-    .select('conversation_id')
+    .select('conversation_id, archived_at')
     .eq('user_id', uid);
   if (mineErr) throw toError(mineErr, 'Could not load conversations.');
-  const convIds = ((mine as { conversation_id: string }[]) ?? []).map(
-    (r) => r.conversation_id,
-  );
+  const myRows = (mine as { conversation_id: string; archived_at: string | null }[]) ?? [];
+  const convIds = myRows.map((r) => r.conversation_id);
   if (convIds.length === 0) return [];
+  const archivedByConv = new Map(myRows.map((r) => [r.conversation_id, r.archived_at]));
 
   const [{ data: convos }, { data: parts }, { data: reads }] = await Promise.all([
     db.from('conversations').select('*').in('id', convIds),
@@ -207,7 +207,12 @@ export async function listConversations(): Promise<ConversationPreview[]> {
       .in('conversation_id', convIds),
     db.from('message_reads').select('*').in('conversation_id', convIds).eq('user_id', uid),
   ]);
-  const conversationRows = (convos as Conversation[]) ?? [];
+  // Archived chats stay hidden until a newer message lands (mirrors mobile).
+  const conversationRows = ((convos as Conversation[]) ?? []).filter((c) => {
+    const archived = archivedByConv.get(c.id);
+    if (!archived) return true;
+    return c.last_message_at != null && c.last_message_at > archived;
+  });
   const participantRows = (parts as { conversation_id: string; user_id: string }[]) ?? [];
   const readRows = (reads as { conversation_id: string; last_read_at: string }[]) ?? [];
 

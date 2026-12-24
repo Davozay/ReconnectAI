@@ -1,0 +1,258 @@
+/* Memory post card for ReConnect AI (native).
+   Likes, saves, comments, and reporting — same capabilities as the web PostCard. */
+
+import { useEffect, useState } from 'react';
+import { Image, Pressable, StyleSheet, TextInput, View } from 'react-native';
+import { Bookmark, Flag, Heart, MessageCircle, Send } from 'lucide-react-native';
+import {
+  addComment,
+  deleteComment,
+  getCommentCounts,
+  getMyLikedIds,
+  getMySavedIds,
+  getLikeCounts,
+  listComments,
+  toggleMemoryLike,
+  toggleMemorySave,
+} from '../lib/db';
+import type { Memory, MemoryComment } from '../lib/db';
+import { useTheme } from '../context/ThemeContext';
+import { useToast } from '../context/ToastContext';
+import { MemoryArt } from './MemoryArt';
+import { Avatar, Btn, Card, Chip, Muted, P, Row, errMessage, timeAgo } from './ui';
+import { ReportDialog } from './ReportDialog';
+import type { ReportTarget } from './ReportDialog';
+import { ConfirmDialog } from './ConfirmDialog';
+
+export function PostCard({
+  memory,
+  authorName,
+  photoUrls = [],
+  onTagPress,
+}: {
+  memory: Memory;
+  authorName: string;
+  photoUrls?: string[];
+  onTagPress?: (tag: string) => void;
+}) {
+  const { colors, fonts } = useTheme();
+  const { toast } = useToast();
+  const [liked, setLiked] = useState(false);
+  const [likeCount, setLikeCount] = useState(0);
+  const [saved, setSaved] = useState(false);
+  const [commentCount, setCommentCount] = useState(0);
+  const [commentsOpen, setCommentsOpen] = useState(false);
+  const [comments, setComments] = useState<MemoryComment[]>([]);
+  const [draft, setDraft] = useState('');
+  const [report, setReport] = useState<ReportTarget | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    Promise.all([
+      getLikeCounts([memory.id]),
+      getMyLikedIds([memory.id]),
+      getMySavedIds([memory.id]),
+      getCommentCounts([memory.id]),
+    ])
+      .then(([likes, mine, saves, counts]) => {
+        if (!active) return;
+        setLikeCount(likes[memory.id] ?? 0);
+        setLiked(mine.has(memory.id));
+        setSaved(saves.has(memory.id));
+        setCommentCount(counts[memory.id] ?? 0);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [memory.id]);
+
+  const openComments = async () => {
+    if (!commentsOpen) {
+      try {
+        setComments(await listComments(memory.id));
+      } catch (err) {
+        toast(errMessage(err, 'Could not load comments.'));
+        return;
+      }
+    }
+    setCommentsOpen((v) => !v);
+  };
+
+  const doToggleLike = async () => {
+    try {
+      const next = await toggleMemoryLike(memory.id);
+      setLiked(next === 'liked');
+      setLikeCount((c) => c + (next === 'liked' ? 1 : -1));
+    } catch (err) {
+      toast(errMessage(err, 'Could not update that like.'));
+    }
+  };
+
+  const doToggleSave = async () => {
+    try {
+      const next = await toggleMemorySave(memory.id);
+      setSaved(next === 'saved');
+      toast(next === 'saved' ? 'Saved' : 'Removed from saved');
+    } catch (err) {
+      toast(errMessage(err, 'Could not update that save.'));
+    }
+  };
+
+  const postComment = async () => {
+    if (!draft.trim()) return;
+    try {
+      const row = await addComment(memory.id, draft.trim());
+      setComments((prev) => [...prev, row]);
+      setCommentCount((c) => c + 1);
+      setDraft('');
+    } catch (err) {
+      toast(errMessage(err, 'Could not post that comment.'));
+    }
+  };
+
+  const [confirmComment, setConfirmComment] = useState<string | null>(null);
+
+  const removeComment = (id: string) => {
+    setConfirmComment(id);
+  };
+
+  const doRemoveComment = async (id: string) => {
+    try {
+      await deleteComment(id);
+      setComments((prev) => prev.filter((c) => c.id !== id));
+      setCommentCount((c) => Math.max(0, c - 1));
+    } catch (err) {
+      toast(errMessage(err, 'Could not delete that comment.'));
+    }
+  };
+
+  const tags = [...memory.title.matchAll(/#([\p{L}\p{N}_]+)/gu)].map((m) => m[1]);
+  const actionColor = colors.textSoft;
+
+  return (
+    <Card>
+      <Row>
+        <Avatar name={authorName} size={40} />
+        <View style={styles.headText}>
+          <P style={{ fontFamily: fonts.bodySemibold }}>{authorName}</P>
+          <Muted>{timeAgo(memory.created_at)}</Muted>
+        </View>
+        <Chip label={memory.shared ? 'Shared' : 'Private'} tone={memory.shared ? 'green' : 'neutral'} />
+      </Row>
+      {memory.title ? <P style={[styles.title, { fontFamily: fonts.displayBold }]}>{memory.title}</P> : null}
+      <P>{memory.body}</P>
+      {tags.length > 0 && onTagPress ? (
+        <Row style={styles.tags}>
+          {tags.map((t) => (
+            <Pressable key={t} onPress={() => onTagPress(t)}>
+              <Chip label={`#${t}`} tone="indigo" />
+            </Pressable>
+          ))}
+        </Row>
+      ) : null}
+      {photoUrls.length > 0 ? (
+        photoUrls.map((url) => (
+          <Image key={url} source={{ uri: url }} style={styles.photo} resizeMode="cover" />
+        ))
+      ) : (
+        <MemoryArt seed={memory.id} label={memory.title || 'memory'} height={140} />
+      )}
+      <Row style={styles.actions}>
+        <Pressable onPress={doToggleLike} style={styles.action}>
+          <Heart
+            size={19}
+            color={liked ? colors.coralDeep : actionColor}
+            fill={liked ? colors.coralDeep : 'transparent'}
+          />
+          <Muted style={liked ? { color: colors.coralDeep } : undefined}>{likeCount}</Muted>
+        </Pressable>
+        <Pressable onPress={openComments} style={styles.action}>
+          <MessageCircle size={19} color={actionColor} />
+          <Muted>{commentCount}</Muted>
+        </Pressable>
+        <Pressable onPress={doToggleSave} style={styles.action}>
+          <Bookmark
+            size={19}
+            color={saved ? colors.accent : actionColor}
+            fill={saved ? colors.accent : 'transparent'}
+          />
+        </Pressable>
+        <View style={styles.spacer} />
+        <Pressable
+          onPress={() =>
+            setReport({ type: 'post', id: memory.id, name: `“${memory.title || 'memory'}”` })
+          }
+          style={styles.action}
+        >
+          <Flag size={18} color={actionColor} />
+        </Pressable>
+      </Row>
+      {commentsOpen && (
+        <View style={styles.comments}>
+          {comments.map((c) => (
+            <Pressable key={c.id} onLongPress={() => removeComment(c.id)}>
+              <View style={[styles.comment, { borderColor: colors.accentLine }]}>
+                <Muted>{timeAgo(c.created_at)}</Muted>
+                <P>{c.body}</P>
+              </View>
+            </Pressable>
+          ))}
+          {comments.length === 0 && <Muted>No comments yet. Hold a comment to delete it.</Muted>}
+          <Row>
+            <TextInput
+              value={draft}
+              onChangeText={setDraft}
+              placeholder="Write a comment…"
+              placeholderTextColor={colors.textFaint}
+              style={[
+                styles.draft,
+                {
+                  backgroundColor: colors.field,
+                  borderColor: colors.line,
+                  color: colors.text,
+                  fontFamily: fonts.body,
+                },
+              ]}
+            />
+            <Btn title="Post" size="sm" icon={Send} onPress={postComment} disabled={!draft.trim()} />
+          </Row>
+        </View>
+      )}
+      <ReportDialog target={report} onClose={() => setReport(null)} onFiled={() => toast('Report filed — thank you')} />
+      <ConfirmDialog
+        visible={confirmComment !== null}
+        title="Delete this comment?"
+        message="This cannot be undone."
+        confirmLabel="Delete"
+        danger
+        onConfirm={() => {
+          const id = confirmComment;
+          setConfirmComment(null);
+          if (id) void doRemoveComment(id);
+        }}
+        onCancel={() => setConfirmComment(null)}
+      />
+    </Card>
+  );
+}
+
+const styles = StyleSheet.create({
+  headText: { flex: 1 },
+  title: { fontSize: 16 },
+  tags: { flexWrap: 'wrap' },
+  photo: { width: '100%', height: 220, borderRadius: 14 },
+  actions: { paddingTop: 2 },
+  action: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingVertical: 6, paddingRight: 8 },
+  spacer: { flex: 1 },
+  comments: { gap: 8, marginTop: 4 },
+  comment: { borderLeftWidth: 2, paddingLeft: 10, gap: 2 },
+  draft: {
+    flex: 1,
+    borderWidth: 1.5,
+    borderRadius: 999,
+    paddingVertical: 9,
+    paddingHorizontal: 14,
+    fontSize: 14,
+  },
+});

@@ -19,3 +19,4 @@ node_modules/
 dist/
 .vite/
 *.log
+supabase/.temp/

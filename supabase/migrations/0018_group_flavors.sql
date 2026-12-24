@@ -12,7 +12,23 @@
 -- affiliation_mates()/create_group(). remove/leave/rename/delete are
 -- flavor-agnostic and unchanged.
 
-alter table public.conversations rename column school_name to affiliation_name;
+-- NOTE (2026-12-22): both renames below are guarded because the hosted DB
+-- already had them applied out-of-band before 0018 was first recorded.
+-- Safe: 0018 was never in any migration history.
+do $$
+begin
+  if exists (
+    select 1 from information_schema.columns
+    where table_schema = 'public' and table_name = 'conversations'
+      and column_name = 'school_name'
+  ) and not exists (
+    select 1 from information_schema.columns
+    where table_schema = 'public' and table_name = 'conversations'
+      and column_name = 'affiliation_name'
+  ) then
+    alter table public.conversations rename column school_name to affiliation_name;
+  end if;
+end $$;
 
 alter table public.conversations
   add column if not exists affiliation_type text null;
@@ -39,7 +55,18 @@ alter table public.conversations drop constraint if exists conversations_affilia
 alter table public.conversations add constraint conversations_affiliation_len_check
   check (affiliation_name is null or char_length(affiliation_name) <= 160);
 
-alter function public.norm_school(text) rename to norm_affiliation;
+do $$
+begin
+  if exists (
+    select 1 from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+    where n.nspname = 'public' and p.proname = 'norm_school'
+  ) and not exists (
+    select 1 from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+    where n.nspname = 'public' and p.proname = 'norm_affiliation'
+  ) then
+    alter function public.norm_school(text) rename to norm_affiliation;
+  end if;
+end $$;
 
 create index if not exists childhood_locations_norm_idx
   on public.childhood_locations ((public.norm_affiliation(place_name)));
