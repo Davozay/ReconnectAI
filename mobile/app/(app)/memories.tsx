@@ -277,7 +277,7 @@ export default function Memories() {
               </View>
             )}
             <Muted>Hold a photo to delete it.</Muted>
-            <Row>
+            <Row style={styles.actions}>
               <Btn title="Photo" onPress={() => attachPhoto(m)} variant="outline" size="sm" icon={ImagePlus} />
               <Btn title="Edit" onPress={() => openEdit(m)} variant="ghost" size="sm" icon={Pencil} />
               <Btn
@@ -346,6 +346,7 @@ export default function Memories() {
 
 const styles = StyleSheet.create({
   thumbs: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  actions: { flexWrap: 'wrap', rowGap: 8 },
   thumb: { width: 96, height: 96, borderRadius: 10 },
   backdrop: {
     flex: 1,

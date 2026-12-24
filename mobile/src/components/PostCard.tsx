@@ -1,9 +1,17 @@
 /* Memory post card for ReConnect AI (native).
    Likes, saves, comments, and reporting — same capabilities as the web PostCard. */
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Image, Pressable, StyleSheet, TextInput, View } from 'react-native';
 import { Bookmark, Flag, Heart, MessageCircle, Send } from 'lucide-react-native';
+import Animated, {
+  useAnimatedStyle,
+  useSharedValue,
+  withDelay,
+  withSequence,
+  withSpring,
+  withTiming,
+} from 'react-native-reanimated';
 import {
   addComment,
   deleteComment,
@@ -46,6 +54,65 @@ export function PostCard({
   const [draft, setDraft] = useState('');
   const [report, setReport] = useState<ReportTarget | null>(null);
 
+  // Instagram-style micro-animations: icon pops + big-heart burst over the media.
+  const likeScale = useSharedValue(1);
+  const saveScale = useSharedValue(1);
+  const burstScale = useSharedValue(0);
+  const burstOpacity = useSharedValue(0);
+  const burstY = useSharedValue(0);
+  const likeBusy = useRef(false);
+  const lastMediaTap = useRef(0);
+
+  const likeIconStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: likeScale.value }],
+  }));
+  const saveIconStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: saveScale.value }],
+  }));
+  const burstStyle = useAnimatedStyle(() => ({
+    opacity: burstOpacity.value,
+    transform: [{ translateY: burstY.value }, { scale: burstScale.value }],
+  }));
+
+  const popLike = () => {
+    likeScale.value = withSequence(
+      withTiming(0.6, { duration: 80 }),
+      withSpring(1, { damping: 4.5, stiffness: 350 }),
+    );
+  };
+  const dipLike = () => {
+    likeScale.value = withSequence(
+      withTiming(0.75, { duration: 80 }),
+      withSpring(1, { damping: 10, stiffness: 400 }),
+    );
+  };
+  const popSave = () => {
+    saveScale.value = withSequence(
+      withTiming(0.6, { duration: 80 }),
+      withSpring(1, { damping: 4.5, stiffness: 350 }),
+    );
+  };
+  const dipSave = () => {
+    saveScale.value = withSequence(
+      withTiming(0.75, { duration: 80 }),
+      withSpring(1, { damping: 10, stiffness: 400 }),
+    );
+  };
+  const fireBurst = () => {
+    burstScale.value = 0;
+    burstOpacity.value = 0;
+    burstY.value = 0;
+    burstScale.value = withSequence(
+      withSpring(1, { damping: 9, stiffness: 300 }),
+      withDelay(320, withTiming(1.35, { duration: 280 })),
+    );
+    burstOpacity.value = withSequence(
+      withTiming(1, { duration: 120 }),
+      withDelay(320, withTiming(0, { duration: 280 })),
+    );
+    burstY.value = withDelay(320, withTiming(-36, { duration: 300 }));
+  };
+
   useEffect(() => {
     let active = true;
     Promise.all([
@@ -80,16 +147,41 @@ export function PostCard({
   };
 
   const doToggleLike = async () => {
+    // Animate instantly (like Instagram) — don't wait for the network.
+    if (!liked) {
+      popLike();
+      fireBurst();
+    } else {
+      dipLike();
+    }
+    likeBusy.current = true;
     try {
       const next = await toggleMemoryLike(memory.id);
       setLiked(next === 'liked');
       setLikeCount((c) => c + (next === 'liked' ? 1 : -1));
     } catch (err) {
       toast(errMessage(err, 'Could not update that like.'));
+    } finally {
+      likeBusy.current = false;
+    }
+  };
+
+  // Double-tap the photo/artwork to like, just like Instagram.
+  const onMediaTap = () => {
+    const now = Date.now();
+    if (now - lastMediaTap.current < 300) {
+      lastMediaTap.current = 0;
+      if (likeBusy.current) return;
+      if (!liked) void doToggleLike();
+      else fireBurst();
+    } else {
+      lastMediaTap.current = now;
     }
   };
 
   const doToggleSave = async () => {
+    if (!saved) popSave();
+    else dipSave();
     try {
       const next = await toggleMemorySave(memory.id);
       setSaved(next === 'saved');
@@ -151,20 +243,31 @@ export function PostCard({
           ))}
         </Row>
       ) : null}
-      {photoUrls.length > 0 ? (
-        photoUrls.map((url) => (
-          <Image key={url} source={{ uri: url }} style={styles.photo} resizeMode="cover" />
-        ))
-      ) : (
-        <MemoryArt seed={memory.id} label={memory.title || 'memory'} height={140} />
-      )}
+      <View style={styles.mediaWrap}>
+        <Pressable onPress={onMediaTap}>
+          {photoUrls.length > 0 ? (
+            photoUrls.map((url) => (
+              <Image key={url} source={{ uri: url }} style={styles.photo} resizeMode="cover" />
+            ))
+          ) : (
+            <MemoryArt seed={memory.id} label={memory.title || 'memory'} height={140} />
+          )}
+        </Pressable>
+        <Animated.View style={[styles.burst, burstStyle]} pointerEvents="none">
+          <View style={styles.burstHalo}>
+            <Heart size={84} color="#FFFFFF" fill="#FFFFFF" />
+          </View>
+        </Animated.View>
+      </View>
       <Row style={styles.actions}>
         <Pressable onPress={doToggleLike} style={styles.action}>
-          <Heart
-            size={19}
-            color={liked ? colors.coralDeep : actionColor}
-            fill={liked ? colors.coralDeep : 'transparent'}
-          />
+          <Animated.View style={likeIconStyle}>
+            <Heart
+              size={19}
+              color={liked ? colors.coralDeep : actionColor}
+              fill={liked ? colors.coralDeep : 'transparent'}
+            />
+          </Animated.View>
           <Muted style={liked ? { color: colors.coralDeep } : undefined}>{likeCount}</Muted>
         </Pressable>
         <Pressable onPress={openComments} style={styles.action}>
@@ -172,11 +275,13 @@ export function PostCard({
           <Muted>{commentCount}</Muted>
         </Pressable>
         <Pressable onPress={doToggleSave} style={styles.action}>
-          <Bookmark
-            size={19}
-            color={saved ? colors.accent : actionColor}
-            fill={saved ? colors.accent : 'transparent'}
-          />
+          <Animated.View style={saveIconStyle}>
+            <Bookmark
+              size={19}
+              color={saved ? colors.accent : actionColor}
+              fill={saved ? colors.accent : 'transparent'}
+            />
+          </Animated.View>
         </Pressable>
         <View style={styles.spacer} />
         <Pressable
@@ -242,6 +347,20 @@ const styles = StyleSheet.create({
   title: { fontSize: 16 },
   tags: { flexWrap: 'wrap' },
   photo: { width: '100%', height: 220, borderRadius: 14 },
+  mediaWrap: { position: 'relative' },
+  burst: {
+    ...StyleSheet.absoluteFill,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  burstHalo: {
+    width: 148,
+    height: 148,
+    borderRadius: 74,
+    backgroundColor: 'rgba(0,0,0,0.28)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   actions: { paddingTop: 2 },
   action: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingVertical: 6, paddingRight: 8 },
   spacer: { flex: 1 },
