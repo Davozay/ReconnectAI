@@ -92,6 +92,7 @@ export async function markNotificationRead(id: string): Promise<void> {
     .eq('id', id)
     .eq('recipient_id', uid);
   if (error) throw new DbError(error.message || 'Could not update that notification.');
+  emitRead();
 }
 
 export async function markAllNotificationsRead(): Promise<void> {
@@ -102,11 +103,39 @@ export async function markAllNotificationsRead(): Promise<void> {
     .eq('recipient_id', uid)
     .eq('is_read', false);
   if (error) throw new DbError(error.message || 'Could not update notifications.');
+  emitRead();
 }
 
-/** Live subscription for incoming notifications. Returns unsubscribe fn. */
+/* ---------- read-event bus ---------- */
+
+type ReadListener = () => void;
+const readListeners = new Set<ReadListener>();
+
+/** Badge counts subscribe here so any successful mark-read refetches them.
+    Without this, badges only refreshed on new arrivals and went stale
+    after reads. */
+export function subscribeToReadEvents(cb: ReadListener): () => void {
+  readListeners.add(cb);
+  return () => {
+    readListeners.delete(cb);
+  };
+}
+
+function emitRead(): void {
+  for (const cb of readListeners) {
+    try {
+      cb();
+    } catch {
+      /* one bad listener must not break the rest */
+    }
+  }
+}
+
+/** Live subscription for notification changes: new arrivals plus read-state
+    updates (including reads from another device), so badges stay truthful.
+    Returns unsubscribe fn. */
 export function subscribeNotifications(
-  onInsert: (notification: Notification) => void,
+  onChange: (notification: Notification) => void,
   onStatus?: (status: RealtimeStatus) => void,
 ): () => void {
   const db = requireSupabase();
@@ -129,7 +158,17 @@ export function subscribeNotifications(
           table: 'notifications',
           filter: `recipient_id=eq.${uid}`,
         },
-        (payload) => onInsert(payload.new as Notification),
+        (payload) => onChange(payload.new as Notification),
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: 'UPDATE',
+          schema: 'public',
+          table: 'notifications',
+          filter: `recipient_id=eq.${uid}`,
+        },
+        (payload) => onChange(payload.new as Notification),
       )
       .subscribe((status) => onStatus?.(status as RealtimeStatus));
   });
