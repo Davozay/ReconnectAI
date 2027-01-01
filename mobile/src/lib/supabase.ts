@@ -1,12 +1,12 @@
 import 'react-native-url-polyfill/auto';
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import { createClient } from '@supabase/supabase-js';
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { secureStorage } from './secureStorage';
 
 /* Supabase native client (publishable key only — RLS protects the data).
-   Sessions persist in AsyncStorage across app restarts. Missing config
-   must never crash at import time, so the client is null when unconfigured
-   and data layers surface a clear error instead. */
+   Sessions persist in SecureStore (Keychain/Keystore) across app restarts.
+   Missing config must never crash at import time, so the client is null
+   when unconfigured and data layers surface a clear error instead. */
 
 const url = process.env.EXPO_PUBLIC_SUPABASE_URL;
 const key =
@@ -19,7 +19,7 @@ export const supabase: SupabaseClient | null =
   url && key
     ? createClient(url, key, {
         auth: {
-          storage: AsyncStorage,
+          storage: secureStorage,
           persistSession: true,
           autoRefreshToken: true,
           detectSessionInUrl: false,

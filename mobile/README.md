@@ -82,7 +82,7 @@ mobile/
 
 ## Native differences from web
 
-- **Sessions** persist in AsyncStorage; the reset-password email links back to the web app.
+- **Sessions** persist in SecureStore (iOS Keychain / Android Keystore); the reset-password email links back to the web app.
 - **Photos** come from the camera roll or camera (`expo-image-picker`) and upload as
   byte arrays to the same private Supabase buckets. HEIC and oversized shots are
   transcoded to JPEG first, since the backend only accepts JPEG/PNG/WebP/GIF.
@@ -130,7 +130,6 @@ automatically from Expo's error tickets.
 
 ## Suggested next steps
 
-1. `expo-secure-store` for the Supabase auth token instead of AsyncStorage.
-2. EAS Build profiles (`eas.json`) for TestFlight / Play internal tracks.
-3. App icons/splash from `assets/reconnect-ai.png` (currently the Expo defaults).
-4. Badge counts (server-computed unread totals per push).
+1. EAS Build profiles (`eas.json`) for TestFlight / Play internal tracks.
+2. App icons/splash from `assets/reconnect-ai.png` (currently the Expo defaults).
+3. Badge counts (server-computed unread totals per push).
