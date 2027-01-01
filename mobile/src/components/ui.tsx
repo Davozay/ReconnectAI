@@ -6,6 +6,7 @@ import { useState } from 'react';
 import type { ReactNode } from 'react';
 import {
   ActivityIndicator,
+  Image,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -517,12 +518,23 @@ export function Avatar({
   name,
   size = 44,
   color,
+  uri,
 }: {
   name: string;
   size?: number;
   color?: string;
+  /** Photo URL — initials render until it resolves (or when absent). */
+  uri?: string | null;
 }) {
   const { colors, fonts } = useTheme();
+  if (uri) {
+    return (
+      <Image
+        source={{ uri }}
+        style={{ width: size, height: size, borderRadius: size / 2 }}
+      />
+    );
+  }
   const initial = (name.trim()[0] ?? '?').toUpperCase();
   return (
     <View

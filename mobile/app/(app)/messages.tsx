@@ -48,7 +48,7 @@ import type {
   Reaction,
 } from '../../src/lib/messages';
 import { getConnectionWith, getProfilesByIds, listMyLocations, listMySchools } from '../../src/lib/db';
-import { getChatAttachmentUrl, uploadChatAttachment } from '../../src/lib/storage';
+import { getChatAttachmentUrl, getProfilePhotoUrl, uploadChatAttachment } from '../../src/lib/storage';
 import { pickImageFromLibrary } from '../../src/lib/photo';
 import { ReportDialog } from '../../src/components/ReportDialog';
 import type { ReportTarget } from '../../src/components/ReportDialog';
@@ -102,6 +102,7 @@ export default function Messages() {
   const [previews, setPreviews] = useState<ConversationPreview[]>([]);
   const [loadingList, setLoadingList] = useState(true);
   const [activeId, setActiveId] = useState<string | null>(null);
+  const [peerAvatars, setPeerAvatars] = useState<Record<string, string>>({});
 
   const [messages, setMessages] = useState<Message[]>([]);
   const [hasMore, setHasMore] = useState(false);
@@ -176,7 +177,19 @@ export default function Messages() {
 
   const reloadInbox = useCallback(async () => {
     try {
-      setPreviews(await listConversations());
+      const rows = await listConversations();
+      setPreviews(rows);
+      // Peer display pictures (failures stay silent: initials render instead).
+      for (const r of rows) {
+        const path = r.peerProfile?.avatar_storage_path;
+        if (r.conversation.kind === 'group' || !path) continue;
+        const peerId = r.peerId;
+        getProfilePhotoUrl(path)
+          .then((url) =>
+            setPeerAvatars((prev) => (prev[peerId] ? prev : { ...prev, [peerId]: url })),
+          )
+          .catch(() => {});
+      }
     } catch (err) {
       toast(errMessage(err, 'Could not load conversations.'));
     } finally {
@@ -682,7 +695,15 @@ export default function Messages() {
             <ChevronLeft size={28} color={colors.text} />
           </Pressable>
           <Pressable onPress={() => setInfoOpen(true)} style={styles.chatHeaderPeer}>
-            <Avatar name={peerName} size={40} />
+            <Avatar
+              name={peerName}
+              size={40}
+              uri={
+                active.conversation.kind === 'group'
+                  ? undefined
+                  : (peerAvatars[active.peerId] ?? undefined)
+              }
+            />
             <View style={styles.chatHeaderText}>
               <Text
                 numberOfLines={1}
@@ -1238,7 +1259,14 @@ export default function Messages() {
               >
                 <Card>
                   <Row>
-                    <Avatar name={name} />
+                    <Avatar
+                      name={name}
+                      uri={
+                        p.conversation.kind === 'group'
+                          ? undefined
+                          : (peerAvatars[p.peerId] ?? undefined)
+                      }
+                    />
                     <View style={{ flex: 1 }}>
                       <P style={{ fontWeight: '700' }}>{name}</P>
                       <Muted numberOfLines={1}>
