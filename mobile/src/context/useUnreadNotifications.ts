@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useAuth } from './useAuth';
 import {
   subscribeNotifications,
+  subscribeToReadEvents,
   unreadNotificationCount,
 } from '../lib/notifications';
 
@@ -13,19 +14,20 @@ export function useUnreadNotifications(): number {
   useEffect(() => {
     if (!user) return;
     let active = true;
-    unreadNotificationCount()
-      .then((c) => {
-        if (active) setUnread(c);
-      })
-      .catch(() => {});
-    const off = subscribeNotifications(() => {
+    const refresh = () => {
       unreadNotificationCount()
-        .then((c) => setUnread(c))
+        .then((c) => {
+          if (active) setUnread(c);
+        })
         .catch(() => {});
-    });
+    };
+    refresh();
+    const offInsert = subscribeNotifications(() => refresh());
+    const offRead = subscribeToReadEvents(() => refresh());
     return () => {
       active = false;
-      off();
+      offInsert();
+      offRead();
     };
   }, [user]);
 

@@ -92,6 +92,7 @@ export async function markNotificationRead(id: string): Promise<void> {
     .eq('id', id)
     .eq('recipient_id', uid);
   if (error) throw new DbError(error.message || 'Could not update that notification.');
+  emitRead();
 }
 
 export async function markAllNotificationsRead(): Promise<void> {
@@ -102,6 +103,32 @@ export async function markAllNotificationsRead(): Promise<void> {
     .eq('recipient_id', uid)
     .eq('is_read', false);
   if (error) throw new DbError(error.message || 'Could not update notifications.');
+  emitRead();
+}
+
+/* ---------- read-event bus ---------- */
+
+type ReadListener = () => void;
+const readListeners = new Set<ReadListener>();
+
+/** Badge counts subscribe here so any successful mark-read refetches them.
+    Without this, badges only refreshed on new arrivals and went stale
+    after reads. */
+export function subscribeToReadEvents(cb: ReadListener): () => void {
+  readListeners.add(cb);
+  return () => {
+    readListeners.delete(cb);
+  };
+}
+
+function emitRead(): void {
+  for (const cb of readListeners) {
+    try {
+      cb();
+    } catch {
+      /* one bad listener must not break the rest */
+    }
+  }
 }
 
 /** Live subscription for incoming notifications. Returns unsubscribe fn. */
