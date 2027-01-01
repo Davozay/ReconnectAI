@@ -105,6 +105,32 @@
   gap: 0.25rem;
   padding-top: 0.55rem;
 }
+.post-media-wrap {
+  position: relative;
+}
+.post-burst {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+  z-index: 2;
+}
+.post-burst-halo {
+  width: 148px;
+  height: 148px;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.28);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.post-action-icon {
+  display: inline-flex;
+  line-height: 0;
+}
+
 .post-card-actions .post-action {
   display: inline-flex;
   align-items: center;

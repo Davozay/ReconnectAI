@@ -37,6 +37,8 @@ export interface Message {
   created_at: string;
   edited_at: string | null;
   deleted_at: string | null;
+  /** Id of the quoted message when this message is a reply (0026). */
+  reply_to_message_id: string | null;
 }
 
 export interface Reaction {
@@ -171,6 +173,37 @@ export async function deleteGroup(conversationId: string): Promise<void> {
   await currentUserId();
   const { error } = await requireSupabase().rpc('delete_group', { conv_id: conversationId });
   if (error) throw toError(error, 'Could not delete that group.');
+}
+
+/* ---------- archive + delete ---------- */
+
+/** Hides a conversation until a newer message arrives (any kind). */
+export async function archiveConversation(conversationId: string): Promise<void> {
+  await currentUserId();
+  const { error } = await requireSupabase().rpc('archive_conversation', {
+    conv_id: conversationId,
+  });
+  if (error) throw toError(error, 'Could not archive that conversation.');
+}
+
+/** Brings an archived conversation back to the inbox. */
+export async function unarchiveConversation(conversationId: string): Promise<void> {
+  await currentUserId();
+  const { error } = await requireSupabase().rpc('unarchive_conversation', {
+    conv_id: conversationId,
+  });
+  if (error) throw toError(error, 'Could not unarchive that conversation.');
+}
+
+/** Removes a 1:1 chat from my inbox; the peer keeps full history.
+    Messaging them again rejoins the same conversation. Groups must use
+    leaveGroup instead. */
+export async function deleteDirectConversation(conversationId: string): Promise<void> {
+  await currentUserId();
+  const { error } = await requireSupabase().rpc('delete_direct_conversation', {
+    conv_id: conversationId,
+  });
+  if (error) throw toError(error, 'Could not delete that conversation.');
 }
 
 /** Participant ids ordered by join time (oldest first). */
@@ -332,6 +365,8 @@ export async function sendMessage(input: {
   content?: string;
   attachment_path?: string;
   message_type?: Message['message_type'];
+  /** Quote another message in the same conversation (reply). */
+  reply_to_message_id?: string | null;
 }): Promise<Message> {
   const uid = await currentUserId();
   const { data, error } = await requireSupabase()
@@ -342,10 +377,21 @@ export async function sendMessage(input: {
       content: input.content?.trim() ?? '',
       attachment_path: input.attachment_path ?? '',
       message_type: input.message_type ?? (input.attachment_path ? 'image' : 'text'),
+      // Only sent when replying, so plain sends keep working on
+      // databases that have not applied the 0026 migration yet.
+      ...(input.reply_to_message_id ? { reply_to_message_id: input.reply_to_message_id } : {}),
     })
     .select()
     .single();
-  if (error) throw toError(error, 'Could not send that message.');
+  if (error) {
+    if (/reply_to_message_id/i.test(error.message)) {
+      throw new DbError(
+        'Replies need a database update first (migration 0026_message_replies).',
+        error.code,
+      );
+    }
+    throw toError(error, 'Could not send that message.');
+  }
   return data as Message;
 }
 
@@ -396,30 +442,53 @@ export async function listReactions(messageIds: string[]): Promise<Reaction[]> {
   return (data as Reaction[]) ?? [];
 }
 
-export async function toggleReaction(messageId: string, emoji: string): Promise<'added' | 'removed'> {
+/** One reaction per user per message: picking another emoji replaces the
+    old one, and tapping the same emoji removes it. */
+export async function toggleReaction(
+  messageId: string,
+  emoji: string,
+): Promise<'added' | 'removed' | 'replaced'> {
   const uid = await currentUserId();
   const db = requireSupabase();
-  const { data: existing, error: readErr } = await db
+  const { data: mine, error: readErr } = await db
     .from('message_reactions')
-    .select('id')
+    .select('id, emoji')
     .eq('message_id', messageId)
-    .eq('user_id', uid)
-    .eq('emoji', emoji)
-    .maybeSingle();
+    .eq('user_id', uid);
   if (readErr) throw toError(readErr, 'Could not update that reaction.');
-  if (existing) {
+  const rows = (mine as { id: string; emoji: string }[]) ?? [];
+  if (rows.length > 0 && rows.every((r) => r.emoji === emoji)) {
     const { error } = await db
       .from('message_reactions')
       .delete()
-      .eq('id', (existing as { id: string }).id);
+      .eq('message_id', messageId)
+      .eq('user_id', uid);
     if (error) throw toError(error, 'Could not update that reaction.');
     return 'removed';
   }
+  // Replace: clear any previous pick first (legacy rows may hold several).
+  const { error: delErr } = await db
+    .from('message_reactions')
+    .delete()
+    .eq('message_id', messageId)
+    .eq('user_id', uid);
+  if (delErr) throw toError(delErr, 'Could not update that reaction.');
   const { error } = await db
     .from('message_reactions')
     .insert({ message_id: messageId, user_id: uid, emoji });
   if (error) throw toError(error, 'Could not update that reaction.');
-  return 'added';
+  return rows.length > 0 ? 'replaced' : 'added';
+}
+
+/** Removes my reaction (if any) from a message. */
+export async function removeMyReaction(messageId: string): Promise<void> {
+  const uid = await currentUserId();
+  const { error } = await requireSupabase()
+    .from('message_reactions')
+    .delete()
+    .eq('message_id', messageId)
+    .eq('user_id', uid);
+  if (error) throw toError(error, 'Could not remove that reaction.');
 }
 
 /* ---------- read receipts ---------- */
@@ -525,6 +594,50 @@ export function subscribeToConversation(
     .subscribe((status) => handlers.onStatus?.(status as RealtimeStatus));
   return () => {
     void requireSupabase().removeChannel(channel);
+  };
+}
+
+export interface TypingEvent {
+  user_id: string;
+  typing: boolean;
+}
+
+/** Ephemeral typing signals for one open conversation (Realtime broadcast,
+    no database writes). Unlike the postgres_changes channels above, the topic
+    is stable on purpose: both sides must land on the same topic, and the
+    conversation UUID keeps strangers from guessing it. */
+export function subscribeToTyping(
+  conversationId: string,
+  userId: string,
+  onTyping: (e: TypingEvent) => void,
+): { unsubscribe: () => void; sendTyping: (typing: boolean) => void } {
+  const channel: RealtimeChannel = requireSupabase().channel(`typing:${conversationId}`, {
+    config: { broadcast: { self: false } },
+  });
+  let subscribed = false;
+  channel
+    .on('broadcast', { event: 'typing' }, ({ payload }) => {
+      const p = payload as Partial<TypingEvent>;
+      if (typeof p.user_id === 'string' && typeof p.typing === 'boolean') {
+        onTyping({ user_id: p.user_id, typing: p.typing });
+      }
+    })
+    .subscribe((status) => {
+      subscribed = status === 'SUBSCRIBED';
+    });
+  return {
+    unsubscribe: () => {
+      subscribed = false;
+      void requireSupabase().removeChannel(channel);
+    },
+    sendTyping: (typing: boolean) => {
+      if (!subscribed) return;
+      void channel.send({
+        type: 'broadcast',
+        event: 'typing',
+        payload: { user_id: userId, typing },
+      });
+    },
   };
 }
 

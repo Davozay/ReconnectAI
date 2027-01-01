@@ -131,5 +131,7 @@ automatically from Expo's error tickets.
 ## Suggested next steps
 
 1. EAS Build profiles (`eas.json`) for TestFlight / Play internal tracks.
-2. App icons/splash from `assets/reconnect-ai.png` (currently the Expo defaults).
-3. Badge counts (server-computed unread totals per push).
+2. Badge counts (server-computed unread totals per push).
+
+App icons/splash are generated from `../assets/reconnect-ai.png` (repo root)
+via `npm run icons` (`scripts/generate-icons.js`); re-run it after any rebrand.

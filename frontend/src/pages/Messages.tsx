@@ -1,15 +1,19 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent, UIEvent } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import {
+  Archive,
   ArrowLeft,
   Ban,
   Check,
   CheckCheck,
   Flag,
+  Heart,
   Image as ImageIcon,
   LoaderCircle,
+  LogOut,
   Pencil,
+  Reply,
   Search,
   Send,
   Smile,
@@ -38,17 +42,23 @@ import {
 import type { ReconnectionRequest } from '../lib/db';
 import {
   MESSAGES_PAGE_SIZE,
+  archiveConversation,
+  deleteDirectConversation,
   deleteMessage,
   editMessage,
+  getMessagesByIds,
   getReads,
+  leaveGroup,
   listConversations,
   listMessages,
   listReactions,
   markRead,
+  removeMyReaction,
   searchMessages,
   sendMessage,
   subscribeToConversation,
   subscribeToInbox,
+  subscribeToTyping,
   toggleReaction,
 } from '../lib/messages';
 import type {
@@ -165,6 +175,7 @@ function ChatImage({ path, onOpen }: { path: string; onOpen: (url: string) => vo
 interface PendingItem {
   tempId: string;
   content: string;
+  replyToId: string | null;
   error: boolean;
 }
 
@@ -220,6 +231,42 @@ export default function Messages() {
   const [groupInfoOpen, setGroupInfoOpen] = useState(false);
   const [senderNames, setSenderNames] = useState<Record<string, string>>({});
   const [myBlocks, setMyBlocks] = useState<Set<string>>(new Set());
+  const [replyTo, setReplyTo] = useState<Message | null>(null);
+  /** Quoted parents that are too old for the loaded page, by message id. */
+  const [quotedById, setQuotedById] = useState<Record<string, Message>>({});
+  const attemptedParents = useRef<Set<string>>(new Set());
+  const [reactionsOpen, setReactionsOpen] = useState<string | null>(null);
+  const [convoMenu, setConvoMenu] = useState<string | null>(null);
+  const [confirmArchive, setConfirmArchive] = useState<ConversationPreview | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<ConversationPreview | null>(null);
+
+  /* Typing indicators: ids of others currently typing in the open thread.
+     Entries auto-expire so a missed "stopped" signal never sticks. */
+  const [typingIds, setTypingIds] = useState<string[]>([]);
+  const typingTimers = useRef(new Map<string, number>());
+  const updateTyper = useCallback((id: string, typing: boolean) => {
+    const prev = typingTimers.current.get(id);
+    if (prev) {
+      window.clearTimeout(prev);
+      typingTimers.current.delete(id);
+    }
+    if (typing) {
+      setTypingIds((curr) => (curr.includes(id) ? curr : [...curr, id]));
+      typingTimers.current.set(
+        id,
+        window.setTimeout(() => {
+          typingTimers.current.delete(id);
+          setTypingIds((curr) => curr.filter((x) => x !== id));
+        }, 5000),
+      );
+    } else {
+      setTypingIds((curr) => curr.filter((x) => x !== id));
+    }
+  }, []);
+  const typingHandle = useRef<{ sendTyping: (typing: boolean) => void } | null>(null);
+  const typingStopTimer = useRef<number | null>(null);
+  const typingSentAt = useRef(0);
+  const typingActive = useRef(false);
 
   const seenRef = useRef<Set<string>>(new Set());
   const nearBottomRef = useRef(true);
@@ -290,7 +337,14 @@ export default function Messages() {
 
   useEffect(() => {
     if (!activeId || !isGroup) return;
-    const missing = [...new Set(messages.map((m) => m.sender_id))].filter(
+    // Senders plus anyone named in quotes, reactions, or typing signals.
+    const wanted = [
+      ...messages.map((m) => m.sender_id),
+      ...Object.values(quotedById).map((m) => m.sender_id),
+      ...reactions.map((r) => r.user_id),
+      ...typingIds,
+    ];
+    const missing = [...new Set(wanted)].filter(
       (id) => id !== myId && !(id in senderNames),
     );
     if (missing.length === 0) return;
@@ -311,7 +365,7 @@ export default function Messages() {
     return () => {
       active = false;
     };
-  }, [messages, activeId, isGroup, myId, senderNames]);
+  }, [messages, quotedById, reactions, typingIds, activeId, isGroup, myId, senderNames]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -343,6 +397,10 @@ export default function Messages() {
       setEditingId(null);
       setActionsFor(null);
       setReactFor(null);
+      setReplyTo(null);
+      setQuotedById({});
+      attemptedParents.current = new Set();
+      setReactionsOpen(null);
       setConnection(null);
       setBlocked(false);
       setSearchOpen(false);
@@ -412,11 +470,70 @@ export default function Messages() {
     };
   }, [activeId, peerId]);
 
+  /* Fetch quoted parents that scrolled out of the loaded page. Attempted ids
+     are remembered so missing/deleted parents are not refetched forever. */
+  useEffect(() => {
+    if (!activeId) return;
+    const missing = [
+      ...new Set(
+        messages
+          .map((m) => m.reply_to_message_id ?? null)
+          .filter((id): id is string => !!id),
+      ),
+    ].filter(
+      (id) =>
+        !attemptedParents.current.has(id) &&
+        !messages.some((m) => m.id === id) &&
+        !quotedById[id],
+    );
+    if (missing.length === 0) return;
+    for (const id of missing) attemptedParents.current.add(id);
+    let active = true;
+    getMessagesByIds(missing)
+      .then((found) => {
+        if (!active) return;
+        setQuotedById((prev) => {
+          const next = { ...prev };
+          for (const m of found) next[m.id] = m;
+          return next;
+        });
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [activeId, messages, quotedById]);
+
+  useEffect(() => {
+    if (!activeId || !myId) return;
+    const selfId = myId;
+    const timers = typingTimers.current;
+    const handle = subscribeToTyping(activeId, selfId, ({ user_id, typing }) => {
+      if (user_id === selfId) return;
+      updateTyper(user_id, typing);
+    });
+    typingHandle.current = handle;
+    return () => {
+      handle.sendTyping(false);
+      handle.unsubscribe();
+      typingHandle.current = null;
+      typingActive.current = false;
+      if (typingStopTimer.current) {
+        window.clearTimeout(typingStopTimer.current);
+        typingStopTimer.current = null;
+      }
+      for (const t of timers.values()) window.clearTimeout(t);
+      timers.clear();
+      setTypingIds([]);
+    };
+  }, [activeId, myId, updateTyper]);
+
   useEffect(() => {
     if (!activeId) return;
     const convId = activeId;
     return subscribeToConversation(convId, {
       onInsert: (m) => {
+        updateTyper(m.sender_id, false);
         if (seenRef.current.has(m.id)) return;
         seenRef.current.add(m.id);
         setMessages((prev) => (prev.some((x) => x.id === m.id) ? prev : [...prev, m]));
@@ -445,11 +562,11 @@ export default function Messages() {
       },
       onStatus: setConnStatus,
     });
-  }, [activeId, myId]);
+  }, [activeId, myId, updateTyper]);
 
   useEffect(() => {
     if (nearBottomRef.current) bottomRef.current?.scrollIntoView({ block: 'end' });
-  }, [messages]);
+  }, [messages, typingIds]);
 
   const handleScroll = (e: UIEvent<HTMLDivElement>) => {
     const el = e.currentTarget;
@@ -458,9 +575,54 @@ export default function Messages() {
 
   /* ---------- sending ---------- */
 
-  const deliver = async (tempId: string, content: string, convId: string) => {
+  const sendTypingStop = () => {
+    if (typingStopTimer.current) {
+      window.clearTimeout(typingStopTimer.current);
+      typingStopTimer.current = null;
+    }
+    if (typingActive.current) {
+      typingActive.current = false;
+      typingHandle.current?.sendTyping(false);
+    }
+  };
+
+  const onDraftChange = (text: string) => {
+    setDraft(text);
+    const handle = typingHandle.current;
+    if (!handle) return;
+    if (typingStopTimer.current) {
+      window.clearTimeout(typingStopTimer.current);
+      typingStopTimer.current = null;
+    }
+    if (!text.trim()) {
+      if (typingActive.current) {
+        typingActive.current = false;
+        handle.sendTyping(false);
+      }
+      return;
+    }
+    // One "typing" ping per burst, refreshed while they keep typing; the
+    // stop signal follows 3s after the last keystroke.
+    const now = Date.now();
+    if (!typingActive.current || now - typingSentAt.current > 2500) {
+      typingActive.current = true;
+      typingSentAt.current = now;
+      handle.sendTyping(true);
+    }
+    typingStopTimer.current = window.setTimeout(() => {
+      typingActive.current = false;
+      typingStopTimer.current = null;
+      handle.sendTyping(false);
+    }, 3000);
+  };
+
+  const deliver = async (tempId: string, content: string, convId: string, replyToId: string | null = null) => {
     try {
-      const row = await sendMessage({ conversation_id: convId, content });
+      const row = await sendMessage({
+        conversation_id: convId,
+        content,
+        reply_to_message_id: replyToId,
+      });
       seenRef.current.delete(tempId);
       seenRef.current.add(row.id);
       setPending((prev) => prev.filter((p) => p.tempId !== tempId));
@@ -487,6 +649,22 @@ export default function Messages() {
     const text = draft.trim();
     const convId = activeIdRef.current;
     if (!text || !convId || sending || blocked) return;
+    const quoteId = replyTo?.id ?? null;
+    setDraft('');
+    setReplyTo(null);
+    sendTypingStop();
+    await enqueue(text, convId, quoteId);
+  };
+
+  /** One-tap heart when the composer is empty (mirrors mobile). */
+  const sendLike = async () => {
+    const convId = activeIdRef.current;
+    if (!convId || sending || uploading || blocked) return;
+    sendTypingStop();
+    await enqueue('❤️', convId, null);
+  };
+
+  const enqueue = async (text: string, convId: string, quoteId: string | null) => {
     const tempId = makeTempId();
     seenRef.current.add(tempId);
     setMessages((prev) => [
@@ -501,13 +679,13 @@ export default function Messages() {
         created_at: new Date().toISOString(),
         edited_at: null,
         deleted_at: null,
+        reply_to_message_id: quoteId,
       },
     ]);
-    setPending((prev) => [...prev, { tempId, content: text, error: false }]);
-    setDraft('');
+    setPending((prev) => [...prev, { tempId, content: text, replyToId: quoteId, error: false }]);
     setSending(true);
     try {
-      await deliver(tempId, text, convId);
+      await deliver(tempId, text, convId, quoteId);
     } finally {
       setSending(false);
     }
@@ -524,6 +702,7 @@ export default function Messages() {
         content: draft.trim(),
         attachment_path: up.path,
         message_type: 'image',
+        reply_to_message_id: replyTo?.id ?? null,
       });
       seenRef.current.add(row.id);
       if (activeIdRef.current === convId) {
@@ -532,6 +711,8 @@ export default function Messages() {
         );
       }
       setDraft('');
+      setReplyTo(null);
+      sendTypingStop();
       setListTick((k) => k + 1);
       markRead(convId).catch(() => {});
       toast('Photo shared — visible only in this conversation');
@@ -709,6 +890,43 @@ export default function Messages() {
     }
   };
 
+  const removeMyEmoji = async (messageId: string) => {
+    try {
+      await removeMyReaction(messageId);
+      const ids = messages.map((m) => m.id).filter((id) => !id.startsWith('temp-'));
+      if (ids.length > 0) setReactions(await listReactions(ids));
+      setReactionsOpen(null);
+    } catch (err) {
+      toast(errMessage(err));
+    }
+  };
+
+  const doArchive = async (p: ConversationPreview) => {
+    try {
+      await archiveConversation(p.conversation.id);
+      setPreviews((prev) => prev.filter((x) => x.conversation.id !== p.conversation.id));
+      toast('Archived — it returns when they message you.');
+    } catch (err) {
+      toast(errMessage(err));
+    }
+  };
+
+  const doDelete = async (p: ConversationPreview) => {
+    const group = p.conversation.kind === 'group';
+    try {
+      if (group) {
+        await leaveGroup(p.conversation.id);
+      } else {
+        await deleteDirectConversation(p.conversation.id);
+      }
+      setPreviews((prev) => prev.filter((x) => x.conversation.id !== p.conversation.id));
+      if (activeIdRef.current === p.conversation.id) selectConversation(null);
+      toast(group ? 'Left the group.' : 'Conversation deleted.');
+    } catch (err) {
+      toast(errMessage(err));
+    }
+  };
+
   const saveEdit = async (messageId: string) => {
     const text = editText.trim();
     if (!text) return;
@@ -793,6 +1011,46 @@ export default function Messages() {
     return [...byEmoji.entries()];
   };
 
+  /** Display name for anyone in the open thread (quotes, reactions, typing). */
+  const nameFor = (userId: string): string => {
+    if (userId === myId) return 'You';
+    if (isGroup) return senderNames[userId] ?? 'Someone';
+    return peerName;
+  };
+
+  const typingNames = typingIds.map((id) =>
+    isGroup ? (id === myId ? 'You' : (senderNames[id] ?? 'Someone')) : peerName,
+  );
+  const typingLabel =
+    typingNames.length === 1
+      ? `${typingNames[0]} is typing`
+      : typingNames.length === 2
+        ? `${typingNames[0]} and ${typingNames[1]} are typing`
+        : typingNames.length > 2
+          ? `${typingNames[0]}, ${typingNames[1]} +${typingNames.length - 2} are typing`
+          : '';
+  const headerTyping =
+    typingIds.length === 0 ? null : isGroup ? `${typingLabel}…` : 'typing…';
+
+  // One row per person: legacy rows may still hold several reactions
+  // from one user (stacking predates the single-pick rule).
+  const reactionRows = (() => {
+    if (!reactionsOpen) return [];
+    const seen = new Set<string>();
+    const rows: { userId: string; name: string; emoji: string; mine: boolean }[] = [];
+    for (const r of reactions) {
+      if (r.message_id !== reactionsOpen || seen.has(r.user_id)) continue;
+      seen.add(r.user_id);
+      rows.push({
+        userId: r.user_id,
+        name: nameFor(r.user_id),
+        emoji: r.emoji,
+        mine: r.user_id === myId,
+      });
+    }
+    return rows;
+  })();
+
   if (missingConfig) {
     return (
       <div className="messages-page">
@@ -866,10 +1124,14 @@ export default function Messages() {
                   : (p.peerProfile?.display_name ?? 'A ReConnect member');
                 return (
                   <li key={p.conversation.id}>
+                    <div className="msg-convo-row">
                     <button
                       type="button"
                       className={`msg-convo${isActive ? ' is-active' : ''}`}
-                      onClick={() => selectConversation(p.conversation.id)}
+                      onClick={() => {
+                        setConvoMenu(null);
+                        selectConversation(p.conversation.id);
+                      }}
                       aria-current={isActive || undefined}
                     >
                       {avatar ? (
@@ -900,6 +1162,55 @@ export default function Messages() {
                         </span>
                       </span>
                     </button>
+                    <button
+                      type="button"
+                      className="msg-convo-menu-btn"
+                      onClick={() =>
+                        setConvoMenu(convoMenu === p.conversation.id ? null : p.conversation.id)
+                      }
+                      aria-label={`Options for ${name}`}
+                      aria-expanded={convoMenu === p.conversation.id}
+                      data-tooltip="Conversation options"
+                    >
+                      •••
+                    </button>
+                    {convoMenu === p.conversation.id && (
+                      <span className="msg-convo-menu" role="menu">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setConvoMenu(null);
+                            setConfirmArchive(p);
+                          }}
+                        >
+                          <Archive size={13} aria-hidden="true" /> Archive
+                        </button>
+                        {group ? (
+                          <button
+                            type="button"
+                            className="is-danger"
+                            onClick={() => {
+                              setConvoMenu(null);
+                              setConfirmDelete(p);
+                            }}
+                          >
+                            <LogOut size={13} aria-hidden="true" /> Leave group
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            className="is-danger"
+                            onClick={() => {
+                              setConvoMenu(null);
+                              setConfirmDelete(p);
+                            }}
+                          >
+                            <Trash2 size={13} aria-hidden="true" /> Delete
+                          </button>
+                        )}
+                      </span>
+                    )}
+                    </div>
                   </li>
                 );
               })}
@@ -940,6 +1251,8 @@ export default function Messages() {
                     <strong>{groupTitle}</strong>
                     {connStatus && connStatus !== 'SUBSCRIBED' ? (
                       <small className="msg-reconnecting">Reconnecting…</small>
+                    ) : headerTyping ? (
+                      <small className="msg-typing-head">{headerTyping}</small>
                     ) : (
                       <small>
                         {memberIds.length} member{memberIds.length === 1 ? '' : 's'}
@@ -971,6 +1284,8 @@ export default function Messages() {
                     <strong>{peerName}</strong>
                     {connStatus && connStatus !== 'SUBSCRIBED' ? (
                       <small className="msg-reconnecting">Reconnecting…</small>
+                    ) : headerTyping ? (
+                      <small className="msg-typing-head">{headerTyping}</small>
                     ) : (
                       connection && (
                         <small>
@@ -1132,6 +1447,14 @@ export default function Messages() {
                         const mine = m.sender_id === myId;
                         const failed = pending.find((p) => p.tempId === m.id)?.error;
                         const chips = reactionsFor(m.id);
+                        const parentId = m.reply_to_message_id ?? null;
+                        const parent = parentId
+                          ? (messages.find((x) => x.id === parentId) ?? quotedById[parentId] ?? null)
+                          : null;
+                        const parentSnippet =
+                          !parent || parent.deleted_at
+                            ? 'Original message unavailable'
+                            : parent.content.trim() || '📷 Photo';
                         return (
                           <div
                             key={m.id}
@@ -1182,6 +1505,24 @@ export default function Messages() {
                                 </span>
                               ) : (
                                 <>
+                                  {parentId &&
+                                    (parent && !parent.deleted_at ? (
+                                      <button
+                                        type="button"
+                                        className="msg-quote"
+                                        onClick={() => jumpToMessage(parentId)}
+                                        aria-label={`Go to message from ${nameFor(parent.sender_id)}`}
+                                      >
+                                        <span className="msg-quote-name">
+                                          {nameFor(parent.sender_id)}
+                                        </span>
+                                        <span className="msg-quote-text">{parentSnippet}</span>
+                                      </button>
+                                    ) : (
+                                      <span className="msg-quote is-missing" aria-hidden="true">
+                                        <span className="msg-quote-text">{parentSnippet}</span>
+                                      </span>
+                                    ))}
                                   {m.attachment_path && (
                                     <ChatImage
                                       path={m.attachment_path}
@@ -1204,8 +1545,8 @@ export default function Messages() {
                                       key={emoji}
                                       type="button"
                                       className={`msg-chip${info.mine ? ' is-mine' : ''}`}
-                                      onClick={() => react(m.id, emoji)}
-                                      aria-label={`React ${emoji}, ${info.count}`}
+                                      onClick={() => setReactionsOpen(m.id)}
+                                      aria-label={`View reactions, ${info.count} total`}
                                     >
                                       {emoji} {info.count}
                                     </button>
@@ -1226,7 +1567,7 @@ export default function Messages() {
                                             p.tempId === m.id ? { ...p, error: false } : p,
                                           ),
                                         );
-                                        void deliver(m.id, item.content, activeIdRef.current);
+                                        void deliver(m.id, item.content, activeIdRef.current, item.replyToId);
                                       }
                                     }}
                                   >
@@ -1252,6 +1593,15 @@ export default function Messages() {
                                 </button>
                                 {actionsFor === m.id && (
                                   <span className="msg-menu" role="menu">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setReplyTo(m);
+                                        setActionsFor(null);
+                                      }}
+                                    >
+                                      <Reply size={13} aria-hidden="true" /> Reply
+                                    </button>
                                     <button
                                       type="button"
                                       onClick={() =>
@@ -1315,6 +1665,22 @@ export default function Messages() {
                       })}
                     </div>
                   ))}
+                  {typingIds.length > 0 && (
+                    <div className="msg-row">
+                      <div
+                        className="msg-typing"
+                        role="status"
+                        aria-label={isGroup ? typingLabel : `${peerName} is typing`}
+                      >
+                        {isGroup && <span className="msg-typing-label">{typingLabel}</span>}
+                        <span className="msg-typing-dots" aria-hidden="true">
+                          <span />
+                          <span />
+                          <span />
+                        </span>
+                      </div>
+                    </div>
+                  )}
                   <div ref={bottomRef} aria-hidden="true" />
                 </>
               )}
@@ -1336,6 +1702,33 @@ export default function Messages() {
                 <Link to="/app/settings">Manage in Settings</Link>
               </p>
             ) : (
+              <>
+              {replyTo && (
+                <div className="msg-replybar">
+                  <span className="msg-replybar-text">
+                    <span className="msg-replybar-name">
+                      Replying to{' '}
+                      {replyTo.sender_id === myId
+                        ? 'yourself'
+                        : isGroup
+                          ? (senderNames[replyTo.sender_id] ?? 'them')
+                          : peerName}
+                    </span>
+                    <span className="msg-replybar-snippet">
+                      {replyTo.content.trim() || '📷 Photo'}
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    className="msg-replybar-cancel"
+                    onClick={() => setReplyTo(null)}
+                    aria-label="Cancel reply"
+                    data-tooltip="Cancel reply"
+                  >
+                    <X size={16} aria-hidden="true" />
+                  </button>
+                </div>
+              )}
               <form className="msg-composer" onSubmit={(e) => send(e)}>
                 <button
                   type="button"
@@ -1377,7 +1770,7 @@ export default function Messages() {
                   className="msg-input"
                   placeholder={uploading ? 'Uploading photo…' : 'Write a message…'}
                   value={draft}
-                  onChange={(e) => setDraft(e.target.value)}
+                  onChange={(e) => onDraftChange(e.target.value)}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' && !e.shiftKey) {
                       e.preventDefault();
@@ -1388,26 +1781,43 @@ export default function Messages() {
                   disabled={uploading}
                   aria-label="Write a message"
                 />
-                <button
-                  type="submit"
-                  className="msg-send"
-                  disabled={!draft.trim() || sending || uploading}
-                  aria-label={sending ? 'Sending message' : 'Send message'}
-                  data-tooltip={sending ? 'Sending message' : 'Send message'}
-                >
-                  {sending ? (
-                    <LoaderCircle size={22} className="spin" aria-hidden="true" />
-                  ) : (
-                    <Send size={26} strokeWidth={1.8} aria-hidden="true" />
-                  )}
-                </button>
+                {draft.trim() ? (
+                  <button
+                    type="submit"
+                    className="msg-send"
+                    disabled={sending || uploading}
+                    aria-label={sending ? 'Sending message' : 'Send message'}
+                    data-tooltip={sending ? 'Sending message' : 'Send message'}
+                  >
+                    {sending ? (
+                      <LoaderCircle size={22} className="spin" aria-hidden="true" />
+                    ) : (
+                      <Send size={26} strokeWidth={1.8} aria-hidden="true" />
+                    )}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="msg-ig-btn"
+                    onClick={() => sendLike()}
+                    disabled={sending || uploading}
+                    aria-label="Send a like"
+                    data-tooltip="Send a like"
+                  >
+                    {sending ? (
+                      <LoaderCircle size={22} className="spin" aria-hidden="true" />
+                    ) : (
+                      <Heart size={26} strokeWidth={1.8} aria-hidden="true" />
+                    )}
+                  </button>
+                )}
                 {showEmoji && (
                   <span className="msg-emoji-row" role="group" aria-label="Insert emoji">
                     {EMOJIS.map((e) => (
                       <button
                         key={e}
                         type="button"
-                        onClick={() => setDraft((d) => `${d}${e}`)}
+                        onClick={() => onDraftChange(`${draft}${e}`)}
                         aria-label={`Insert ${e}`}
                       >
                         {e}
@@ -1416,6 +1826,7 @@ export default function Messages() {
                   </span>
                 )}
               </form>
+              </>
             )}
           </>
         )}
@@ -1546,6 +1957,111 @@ export default function Messages() {
             setListTick((k) => k + 1);
           }}
         />
+      )}
+
+      {reactionsOpen && (
+        <Modal open onClose={() => setReactionsOpen(null)} label="Reactions">
+          <h2 className="modal-title">Reactions</h2>
+          <ul className="msg-reactions-list">
+            {reactionRows.map((row) => (
+              <li key={row.userId}>
+                <Avatar name={row.name} size="sm" />
+                <span className="msg-reactions-name">
+                  {row.name}
+                  {row.mine ? ' (you)' : ''}
+                </span>
+                <span className="msg-reactions-emoji" aria-hidden="true">
+                  {row.emoji}
+                </span>
+              </li>
+            ))}
+          </ul>
+          {reactionRows.some((r) => r.mine) && (
+            <button
+              type="button"
+              className="btn btn-outline btn-block btn-sm"
+              onClick={() => removeMyEmoji(reactionsOpen)}
+            >
+              Remove my reaction
+            </button>
+          )}
+        </Modal>
+      )}
+
+      {confirmArchive && (
+        <Modal open onClose={() => setConfirmArchive(null)} label="Archive conversation">
+          <h2 className="modal-title">Archive this conversation?</h2>
+          <p className="empty-note">
+            “{confirmArchive.conversation.kind === 'group'
+              ? (confirmArchive.conversation.title?.trim() ||
+                  confirmArchive.conversation.affiliation_name ||
+                  'Group')
+              : (confirmArchive.peerProfile?.display_name ?? 'A ReConnect member')}”
+            will hide until they message you again.
+          </p>
+          <div className="msg-confirm-actions">
+            <button
+              type="button"
+              className="btn btn-outline"
+              onClick={() => setConfirmArchive(null)}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => {
+                const p = confirmArchive;
+                setConfirmArchive(null);
+                void doArchive(p);
+              }}
+            >
+              Archive
+            </button>
+          </div>
+        </Modal>
+      )}
+
+      {confirmDelete && (
+        <Modal
+          open
+          onClose={() => setConfirmDelete(null)}
+          label={confirmDelete.conversation.kind === 'group' ? 'Leave group' : 'Delete conversation'}
+        >
+          <h2 className="modal-title">
+            {confirmDelete.conversation.kind === 'group'
+              ? 'Leave this group?'
+              : 'Delete this conversation?'}
+          </h2>
+          <p className="empty-note">
+            {confirmDelete.conversation.kind === 'group' ? (
+              <>You will leave “{confirmDelete.conversation.title?.trim() || confirmDelete.conversation.affiliation_name || 'Group'}”.</>
+            ) : (
+              <>“{confirmDelete.peerProfile?.display_name ?? 'A ReConnect member'}” will disappear
+              from your inbox. They keep their history.</>
+            )}
+          </p>
+          <div className="msg-confirm-actions">
+            <button
+              type="button"
+              className="btn btn-outline"
+              onClick={() => setConfirmDelete(null)}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary msg-confirm-danger"
+              onClick={() => {
+                const p = confirmDelete;
+                setConfirmDelete(null);
+                void doDelete(p);
+              }}
+            >
+              {confirmDelete.conversation.kind === 'group' ? 'Leave' : 'Delete'}
+            </button>
+          </div>
+        </Modal>
       )}
     </div>
   );

@@ -112,13 +112,16 @@ export async function enablePush(): Promise<EnableResult> {
   return 'registered';
 }
 
-/** Removes this device's tokens and switches pushes off. */
+/** Removes this device's tokens and switches pushes off. Web (browser)
+    subscriptions are left alone — disabling here must not sign out the
+    user's browsers (and web disablePush likewise only removes web rows). */
 export async function disablePush(): Promise<PushPrefs> {
   const uid = await currentUserId();
   const { error } = await requireSupabase()
     .from('user_push_tokens')
     .delete()
-    .eq('user_id', uid);
+    .eq('user_id', uid)
+    .neq('platform', 'web');
   if (error) throw new DbError(error.message || 'Could not update this device.');
   return savePrefs({ push_enabled: false });
 }

@@ -11,6 +11,7 @@ import {
   DbError,
   getDiscoverableProfiles,
   getMyProfile,
+  isMissingTable,
   listMyBlocks,
   listMyReports,
   unblockUser,
@@ -18,28 +19,21 @@ import {
 } from '../lib/db';
 import type { UserReport } from '../lib/db';
 import {
+  DEFAULT_PREFS,
+  disablePush,
+  enablePush,
+  getPushPrefs,
+  pushSupported,
+  setPushCategories,
+} from '../lib/push';
+import type { PushPrefs } from '../lib/push';
+import {
   getShieldStatus,
   scamCheck,
   shieldIdentity,
 } from '../lib/shield';
 import type { ShieldWarning } from '../lib/shield';
 import './Settings.css';
-
-const PREFS_KEY = 'reconnect:prefs';
-
-interface Prefs {
-  emailNotifs: boolean;
-}
-
-function loadPrefs(): Prefs {
-  try {
-    const raw = localStorage.getItem(PREFS_KEY);
-    if (raw) return { emailNotifs: true, ...JSON.parse(raw) };
-  } catch {
-    /* ignore */
-  }
-  return { emailNotifs: true };
-}
 
 function shortUuid(id: string): string {
   return id.length > 13 ? `${id.slice(0, 8)}…` : id;
@@ -75,7 +69,6 @@ export default function Settings() {
   const { toast } = useToast();
   const { user } = useAuth();
   const { moderator } = useIsModerator();
-  const [prefs, setPrefs] = useState<Prefs>(loadPrefs);
   const [discoverable, setDiscoverable] = useState(false);
   const [displayName, setDisplayName] = useState('');
   const [profileLive, setProfileLive] = useState(false);
@@ -86,6 +79,10 @@ export default function Settings() {
   const [checkWarnings, setCheckWarnings] = useState<ShieldWarning[] | null>(null);
   const [checking, setChecking] = useState(false);
   const [myReports, setMyReports] = useState<UserReport[]>([]);
+  const [pushPrefs, setPushPrefsState] = useState<PushPrefs>(DEFAULT_PREFS);
+  const [pushBusy, setPushBusy] = useState(false);
+  const [pushNote, setPushNote] = useState('');
+  const [pushAvailable, setPushAvailable] = useState(true);
 
   const identity = shieldIdentity(user);
   const myName = user?.name ?? 'Friend';
@@ -125,17 +122,64 @@ export default function Settings() {
     };
   }, [user, myName]);
 
-  const update = (patch: Partial<Prefs>) => {
-    setPrefs((prev) => {
-      const next = { ...prev, ...patch };
-      try {
-        localStorage.setItem(PREFS_KEY, JSON.stringify(next));
-      } catch {
-        /* ignore */
+  useEffect(() => {
+    if (!user) return;
+    let active = true;
+    getPushPrefs()
+      .then((prefs) => {
+        if (!active) return;
+        setPushPrefsState(prefs);
+        setPushAvailable(true);
+      })
+      .catch((err: unknown) => {
+        if (!active) return;
+        // Missing push tables (migration 0024 not applied yet).
+        if (err instanceof DbError && isMissingTable(err)) setPushAvailable(false);
+        else setPushPrefsState(DEFAULT_PREFS);
+      });
+    return () => {
+      active = false;
+    };
+  }, [user]);
+
+  const togglePush = async (value: boolean) => {
+    if (pushBusy) return;
+    setPushNote('');
+    setPushBusy(true);
+    try {
+      if (!value) {
+        setPushPrefsState(await disablePush());
+        toast('Push notifications off');
+        return;
       }
-      return next;
-    });
-    toast('Preference saved');
+      const result = await enablePush();
+      if (result === 'registered') {
+        setPushPrefsState(await getPushPrefs());
+        toast('Push notifications on');
+      } else if (result === 'denied') {
+        setPushNote('Permission denied — allow notifications in your browser settings, then try again.');
+      } else if (result === 'unsupported') {
+        setPushNote('This browser cannot receive push notifications (iPhone needs the installed app).');
+      } else {
+        setPushNote('Push is not configured yet — the site owner needs to set a VAPID key.');
+      }
+    } catch (err) {
+      setPushNote(err instanceof DbError ? err.message : 'Could not update push settings.');
+    } finally {
+      setPushBusy(false);
+    }
+  };
+
+  const togglePushCategory = async (patch: { push_messages?: boolean; push_activity?: boolean }) => {
+    if (pushBusy) return;
+    setPushBusy(true);
+    try {
+      setPushPrefsState(await setPushCategories(patch));
+    } catch (err) {
+      toast(err instanceof DbError ? err.message : 'Could not update push settings.');
+    } finally {
+      setPushBusy(false);
+    }
   };
 
   const toggleDiscoverable = async () => {
@@ -301,24 +345,72 @@ export default function Settings() {
 
       <div className="card card-pad settings-card">
         <h2>Notifications</h2>
-        <button
-          type="button"
-          role="switch"
-          aria-checked={prefs.emailNotifs}
-          onClick={() => update({ emailNotifs: !prefs.emailNotifs })}
-          className={`switch-row${prefs.emailNotifs ? ' is-on' : ''}`}
-        >
-          <span className="setting-icon">
-            <Bell size={17} aria-hidden="true" />
-          </span>
-          <span>
-            <strong>Memory updates</strong>
-            <small>Likes, comments, and newly found friends.</small>
-          </span>
-          <span className="switch-track" aria-hidden="true">
-            <span className="switch-thumb" />
-          </span>
-        </button>
+        {!user ? (
+          <p className="empty-note">Sign in to get push notifications on this device.</p>
+        ) : !pushAvailable ? (
+          <p className="empty-note">
+            Push notifications need a database update first (migration 0024).
+          </p>
+        ) : (
+          <>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={pushPrefs.push_enabled}
+              onClick={() => togglePush(!pushPrefs.push_enabled)}
+              disabled={pushBusy || !pushSupported()}
+              className={`switch-row${pushPrefs.push_enabled ? ' is-on' : ''}`}
+            >
+              <span className="setting-icon">
+                <Bell size={17} aria-hidden="true" />
+              </span>
+              <span>
+                <strong>Notify me in this browser</strong>
+                <small>Messages and activity, even when this tab is closed.</small>
+              </span>
+              <span className="switch-track" aria-hidden="true">
+                <span className="switch-thumb" />
+              </span>
+            </button>
+            {pushPrefs.push_enabled && (
+              <>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={pushPrefs.push_messages}
+                  onClick={() => togglePushCategory({ push_messages: !pushPrefs.push_messages })}
+                  disabled={pushBusy}
+                  className={`switch-row${pushPrefs.push_messages ? ' is-on' : ''}`}
+                >
+                  <span>
+                    <strong>New messages</strong>
+                    <small>Someone writes to you.</small>
+                  </span>
+                  <span className="switch-track" aria-hidden="true">
+                    <span className="switch-thumb" />
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={pushPrefs.push_activity}
+                  onClick={() => togglePushCategory({ push_activity: !pushPrefs.push_activity })}
+                  disabled={pushBusy}
+                  className={`switch-row${pushPrefs.push_activity ? ' is-on' : ''}`}
+                >
+                  <span>
+                    <strong>Likes, comments &amp; requests</strong>
+                    <small>Everything else worth knowing.</small>
+                  </span>
+                  <span className="switch-track" aria-hidden="true">
+                    <span className="switch-thumb" />
+                  </span>
+                </button>
+              </>
+            )}
+            {pushNote && <p className="empty-note">{pushNote}</p>}
+          </>
+        )}
       </div>
 
       {backendLive && identity && (
