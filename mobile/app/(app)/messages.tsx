@@ -31,11 +31,13 @@ import {
   listReactions,
   markRead,
   removeGroupMember,
+  removeMyReaction,
   renameGroup,
   searchMessages,
   sendMessage,
   subscribeToConversation,
   subscribeToInbox,
+  subscribeToTyping,
   toggleReaction,
 } from '../../src/lib/messages';
 import type {
@@ -52,6 +54,10 @@ import { ReportDialog } from '../../src/components/ReportDialog';
 import type { ReportTarget } from '../../src/components/ReportDialog';
 import { SwipeAnimation } from '../../src/components/SwipeAnimation';
 import { ReplySwipeable } from '../../src/components/ReplySwipeable';
+import { TypingIndicator } from '../../src/components/TypingIndicator';
+import { ReactionPicker } from '../../src/components/ReactionPicker';
+import { ReactionListModal } from '../../src/components/ReactionListModal';
+import type { ReactionRow } from '../../src/components/ReactionListModal';
 import { ConfirmDialog } from '../../src/components/ConfirmDialog';
 import { ActionSheetDialog } from '../../src/components/ActionSheetDialog';
 import {
@@ -73,8 +79,6 @@ import {
   errMessage,
   timeAgo,
 } from '../../src/components/ui';
-
-const EMOJIS = ['❤️', '👍', '😂', '😮', '😢'];
 
 function groupTitle(p: ConversationPreview): string {
   if (p.conversation.title) return p.conversation.title;
@@ -109,6 +113,7 @@ export default function Messages() {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editText, setEditText] = useState('');
   const [reactFor, setReactFor] = useState<string | null>(null);
+  const [reactionsFor, setReactionsFor] = useState<string | null>(null);
   const [attachUrls, setAttachUrls] = useState<Record<string, string>>({});
   const [query, setQuery] = useState('');
   const [searching, setSearching] = useState(false);
@@ -134,6 +139,35 @@ export default function Messages() {
   /** Quoted parents that are too old for the loaded page, by message id. */
   const [quotedById, setQuotedById] = useState<Record<string, Message>>({});
   const attemptedParents = useRef<Set<string>>(new Set());
+
+  /* Typing indicators: ids of others currently typing in the open thread.
+     Entries auto-expire so a missed "stopped" signal never sticks. */
+  const [typingIds, setTypingIds] = useState<string[]>([]);
+  const typingTimers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+  const updateTyper = useCallback((id: string, typing: boolean) => {
+    const prev = typingTimers.current.get(id);
+    if (prev) {
+      clearTimeout(prev);
+      typingTimers.current.delete(id);
+    }
+    if (typing) {
+      setTypingIds((curr) => (curr.includes(id) ? curr : [...curr, id]));
+      typingTimers.current.set(
+        id,
+        setTimeout(() => {
+          typingTimers.current.delete(id);
+          setTypingIds((curr) => curr.filter((x) => x !== id));
+        }, 5000),
+      );
+    } else {
+      setTypingIds((curr) => curr.filter((x) => x !== id));
+    }
+  }, []);
+  const typingHandle = useRef<{ sendTyping: (typing: boolean) => void } | null>(null);
+  const typingStopTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const typingSentAt = useRef(0);
+  const typingActive = useRef(false);
+  const myId = user?.id ?? null;
 
   const active = useMemo(
     () => previews.find((p) => p.conversation.id === activeId) ?? null,
@@ -272,6 +306,7 @@ export default function Messages() {
     if (!activeId) return;
     const off = subscribeToConversation(activeId, {
       onInsert: (m) => {
+        updateTyper(m.sender_id, false);
         setMessages((prev) => (prev.some((x) => x.id === m.id) ? prev : [...prev, m]));
         if (m.message_type === 'image' && m.attachment_path) {
           getChatAttachmentUrl(m.attachment_path)
@@ -292,6 +327,29 @@ export default function Messages() {
     return off;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeId]);
+
+  useEffect(() => {
+    if (!activeId || !myId) return;
+    const selfId = myId;
+    const handle = subscribeToTyping(activeId, selfId, ({ user_id, typing }) => {
+      if (user_id === selfId) return;
+      updateTyper(user_id, typing);
+    });
+    typingHandle.current = handle;
+    return () => {
+      handle.sendTyping(false);
+      handle.unsubscribe();
+      typingHandle.current = null;
+      typingActive.current = false;
+      if (typingStopTimer.current) {
+        clearTimeout(typingStopTimer.current);
+        typingStopTimer.current = null;
+      }
+      for (const t of typingTimers.current.values()) clearTimeout(t);
+      typingTimers.current.clear();
+      setTypingIds([]);
+    };
+  }, [activeId, myId, updateTyper]);
 
   const loadMembers = useCallback(async () => {
     if (!activeId) return;
@@ -366,6 +424,47 @@ export default function Messages() {
     void reloadInbox();
   };
 
+  const sendTypingStop = () => {
+    if (typingStopTimer.current) {
+      clearTimeout(typingStopTimer.current);
+      typingStopTimer.current = null;
+    }
+    if (typingActive.current) {
+      typingActive.current = false;
+      typingHandle.current?.sendTyping(false);
+    }
+  };
+
+  const onDraftChange = (text: string) => {
+    setDraft(text);
+    const handle = typingHandle.current;
+    if (!handle) return;
+    if (typingStopTimer.current) {
+      clearTimeout(typingStopTimer.current);
+      typingStopTimer.current = null;
+    }
+    if (!text.trim()) {
+      if (typingActive.current) {
+        typingActive.current = false;
+        handle.sendTyping(false);
+      }
+      return;
+    }
+    // One "typing" ping per burst, refreshed while they keep typing; the
+    // stop signal follows 3s after the last keystroke.
+    const now = Date.now();
+    if (!typingActive.current || now - typingSentAt.current > 2500) {
+      typingActive.current = true;
+      typingSentAt.current = now;
+      handle.sendTyping(true);
+    }
+    typingStopTimer.current = setTimeout(() => {
+      typingActive.current = false;
+      typingStopTimer.current = null;
+      handle.sendTyping(false);
+    }, 3000);
+  };
+
   const send = async () => {
     if (!activeId || !draft.trim() || sending) return;
     setSending(true);
@@ -377,6 +476,7 @@ export default function Messages() {
       });
       setDraft('');
       setReplyTo(null);
+      sendTypingStop();
     } catch (err) {
       toast(errMessage(err, 'Could not send that message.'));
     } finally {
@@ -389,6 +489,7 @@ export default function Messages() {
     setSending(true);
     try {
       await sendMessage({ conversation_id: activeId, content: '❤️' });
+      sendTypingStop();
     } catch (err) {
       toast(errMessage(err, 'Could not send that like.'));
     } finally {
@@ -444,6 +545,16 @@ export default function Messages() {
       setReactFor(null);
     } catch (err) {
       toast(errMessage(err, 'Could not update that reaction.'));
+    }
+  };
+
+  const removeMyEmoji = async (messageId: string) => {
+    try {
+      await removeMyReaction(messageId);
+      setReactions(await listReactions(messages.map((m) => m.id)));
+      setReactionsFor(null);
+    } catch (err) {
+      toast(errMessage(err, 'Could not remove that reaction.'));
     }
   };
 
@@ -526,6 +637,39 @@ export default function Messages() {
     const peerSeen =
       lastOwn &&
       reads.some((r) => (!user || r.user_id !== user.id) && r.last_read_at >= lastOwn.created_at);
+    const isGroupThread = active.conversation.kind === 'group';
+    const typingNames = typingIds.map((id) =>
+      isGroupThread ? (memberNames[id] ?? 'Someone') : peerName,
+    );
+    const groupTypingLabel =
+      typingNames.length === 1
+        ? `${typingNames[0]} is typing`
+        : typingNames.length === 2
+          ? `${typingNames[0]} and ${typingNames[1]} are typing`
+          : `${typingNames[0]}, ${typingNames[1]} +${typingNames.length - 2} are typing`;
+    const headerTyping =
+      typingIds.length === 0 ? null : isGroupThread ? `${groupTypingLabel}…` : 'typing…';
+    // One row per person: legacy rows may still hold several reactions
+    // from one user (stacking predates the single-pick rule).
+    const reactionRows: ReactionRow[] = [];
+    if (reactionsFor) {
+      const seen = new Set<string>();
+      for (const r of reactions) {
+        if (r.message_id !== reactionsFor || seen.has(r.user_id)) continue;
+        seen.add(r.user_id);
+        const mine = user != null && r.user_id === user.id;
+        reactionRows.push({
+          userId: r.user_id,
+          name: mine
+            ? 'You'
+            : isGroupThread
+              ? (memberNames[r.user_id] ?? 'Someone')
+              : peerName,
+          emoji: r.emoji,
+          mine,
+        });
+      }
+    }
     return (
       <Screen scroll={false}>
         <View style={[styles.chatHeader, { borderBottomColor: colors.line }]}>
@@ -550,11 +694,12 @@ export default function Messages() {
                 numberOfLines={1}
                 style={[styles.chatHeaderSub, { color: colors.textFaint, fontFamily: fonts.body }]}
               >
-                {active.conversation.kind !== 'group' && active.peerProfile
-                  ? [active.peerProfile.hometown, active.peerProfile.nickname]
-                      .filter(Boolean)
-                      .join(' · ') || 'Chat'
-                  : `${active.memberIds.length} members`}
+                {headerTyping ??
+                  (active.conversation.kind !== 'group' && active.peerProfile
+                    ? [active.peerProfile.hometown, active.peerProfile.nickname]
+                        .filter(Boolean)
+                        .join(' · ') || 'Chat'
+                    : `${active.memberIds.length} members`)}
               </Text>
             </View>
           </Pressable>
@@ -723,10 +868,14 @@ export default function Messages() {
                         {m.edited_at ? ' · edited' : ''}
                       </Text>
                       {reacts.length > 0 && (
-                        <View
-                          style={[
+                        <Pressable
+                          onPress={() => setReactionsFor(m.id)}
+                          accessibilityRole="button"
+                          accessibilityLabel="View reactions"
+                          style={({ pressed }) => [
                             styles.reactPill,
                             { backgroundColor: colors.surface, borderColor: colors.line },
+                            { opacity: pressed ? 0.7 : 1 },
                           ]}
                         >
                           <Text style={styles.reactPillText}>
@@ -734,12 +883,19 @@ export default function Messages() {
                               .map((e) => `${e} ${reacts.filter((r) => r.emoji === e).length}`)
                               .join('  ')}
                           </Text>
-                        </View>
+                        </Pressable>
                       )}
                     </Pressable>
                   </ReplySwipeable>
                 );
               })}
+            {typingIds.length > 0 && (
+              <View style={[styles.messageWrap, styles.messageTheirs]}>
+                <TypingIndicator
+                  label={isGroupThread ? groupTypingLabel : undefined}
+                />
+              </View>
+            )}
             {peerSeen && <Muted>Seen ✓✓</Muted>}
           </ScrollView>
         )}
@@ -813,7 +969,7 @@ export default function Messages() {
             </Pressable>
             <TextInput
               value={draft}
-              onChangeText={setDraft}
+              onChangeText={onDraftChange}
               placeholder="Message…"
               placeholderTextColor={colors.textFaint}
               style={[
@@ -918,21 +1074,17 @@ export default function Messages() {
           }}
           onCancel={() => setConfirmMessage(null)}
         />
-        <Modal visible={reactFor !== null} transparent animationType="fade" onRequestClose={() => setReactFor(null)}>
-          <View style={styles.backdrop}>
-            <Card>
-              <H2>React</H2>
-              <Row>
-                {EMOJIS.map((e) => (
-                  <Pressable key={e} onPress={() => reactFor && react(reactFor, e)} style={styles.emoji}>
-                    <P style={styles.emojiText}>{e}</P>
-                  </Pressable>
-                ))}
-              </Row>
-              <Btn title="Cancel" onPress={() => setReactFor(null)} variant="ghost" />
-            </Card>
-          </View>
-        </Modal>
+        <ReactionPicker
+          visible={reactFor !== null}
+          onPick={(e) => reactFor && react(reactFor, e)}
+          onClose={() => setReactFor(null)}
+        />
+        <ReactionListModal
+          visible={reactionsFor !== null}
+          items={reactionRows}
+          onRemove={() => reactionsFor && removeMyEmoji(reactionsFor)}
+          onClose={() => setReactionsFor(null)}
+        />
 
         <Modal visible={infoOpen} transparent animationType="fade" onRequestClose={() => setInfoOpen(false)}>
           <View style={styles.backdrop}>
@@ -1269,6 +1421,4 @@ const styles = StyleSheet.create({
     backgroundColor: 'transparent',
   },
   backdrop: { flex: 1, backgroundColor: 'rgba(0,0,0,0.6)', justifyContent: 'center', padding: 16 },
-  emoji: { padding: 8 },
-  emojiText: { fontSize: 28 },
 });

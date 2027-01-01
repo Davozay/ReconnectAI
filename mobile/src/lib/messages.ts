@@ -443,30 +443,53 @@ export async function listReactions(messageIds: string[]): Promise<Reaction[]> {
   return (data as Reaction[]) ?? [];
 }
 
-export async function toggleReaction(messageId: string, emoji: string): Promise<'added' | 'removed'> {
+/** One reaction per user per message: picking another emoji replaces the
+    old one, and tapping the same emoji removes it. */
+export async function toggleReaction(
+  messageId: string,
+  emoji: string,
+): Promise<'added' | 'removed' | 'replaced'> {
   const uid = await currentUserId();
   const db = requireSupabase();
-  const { data: existing, error: readErr } = await db
+  const { data: mine, error: readErr } = await db
     .from('message_reactions')
-    .select('id')
+    .select('id, emoji')
     .eq('message_id', messageId)
-    .eq('user_id', uid)
-    .eq('emoji', emoji)
-    .maybeSingle();
+    .eq('user_id', uid);
   if (readErr) throw toError(readErr, 'Could not update that reaction.');
-  if (existing) {
+  const rows = (mine as { id: string; emoji: string }[]) ?? [];
+  if (rows.length > 0 && rows.every((r) => r.emoji === emoji)) {
     const { error } = await db
       .from('message_reactions')
       .delete()
-      .eq('id', (existing as { id: string }).id);
+      .eq('message_id', messageId)
+      .eq('user_id', uid);
     if (error) throw toError(error, 'Could not update that reaction.');
     return 'removed';
   }
+  // Replace: clear any previous pick first (legacy rows may hold several).
+  const { error: delErr } = await db
+    .from('message_reactions')
+    .delete()
+    .eq('message_id', messageId)
+    .eq('user_id', uid);
+  if (delErr) throw toError(delErr, 'Could not update that reaction.');
   const { error } = await db
     .from('message_reactions')
     .insert({ message_id: messageId, user_id: uid, emoji });
   if (error) throw toError(error, 'Could not update that reaction.');
-  return 'added';
+  return rows.length > 0 ? 'replaced' : 'added';
+}
+
+/** Removes my reaction (if any) from a message. */
+export async function removeMyReaction(messageId: string): Promise<void> {
+  const uid = await currentUserId();
+  const { error } = await requireSupabase()
+    .from('message_reactions')
+    .delete()
+    .eq('message_id', messageId)
+    .eq('user_id', uid);
+  if (error) throw toError(error, 'Could not remove that reaction.');
 }
 
 /* ---------- read receipts ---------- */
@@ -572,6 +595,50 @@ export function subscribeToConversation(
     .subscribe((status) => handlers.onStatus?.(status as RealtimeStatus));
   return () => {
     void requireSupabase().removeChannel(channel);
+  };
+}
+
+export interface TypingEvent {
+  user_id: string;
+  typing: boolean;
+}
+
+/** Ephemeral typing signals for one open conversation (Realtime broadcast,
+    no database writes). Unlike the postgres_changes channels above, the topic
+    is stable on purpose: both sides must land on the same topic, and the
+    conversation UUID keeps strangers from guessing it. */
+export function subscribeToTyping(
+  conversationId: string,
+  userId: string,
+  onTyping: (e: TypingEvent) => void,
+): { unsubscribe: () => void; sendTyping: (typing: boolean) => void } {
+  const channel: RealtimeChannel = requireSupabase().channel(`typing:${conversationId}`, {
+    config: { broadcast: { self: false } },
+  });
+  let subscribed = false;
+  channel
+    .on('broadcast', { event: 'typing' }, ({ payload }) => {
+      const p = payload as Partial<TypingEvent>;
+      if (typeof p.user_id === 'string' && typeof p.typing === 'boolean') {
+        onTyping({ user_id: p.user_id, typing: p.typing });
+      }
+    })
+    .subscribe((status) => {
+      subscribed = status === 'SUBSCRIBED';
+    });
+  return {
+    unsubscribe: () => {
+      subscribed = false;
+      void requireSupabase().removeChannel(channel);
+    },
+    sendTyping: (typing: boolean) => {
+      if (!subscribed) return;
+      void channel.send({
+        type: 'broadcast',
+        event: 'typing',
+        payload: { user_id: userId, typing },
+      });
+    },
   };
 }
 

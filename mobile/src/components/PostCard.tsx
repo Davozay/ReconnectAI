@@ -31,6 +31,7 @@ import { Avatar, Btn, Card, Chip, Muted, P, Row, errMessage, timeAgo } from './u
 import { ReportDialog } from './ReportDialog';
 import type { ReportTarget } from './ReportDialog';
 import { ConfirmDialog } from './ConfirmDialog';
+import { PostDetailModal } from './PostDetailModal';
 
 export function PostCard({
   memory,
@@ -53,6 +54,7 @@ export function PostCard({
   const [comments, setComments] = useState<MemoryComment[]>([]);
   const [draft, setDraft] = useState('');
   const [report, setReport] = useState<ReportTarget | null>(null);
+  const [detailVisible, setDetailVisible] = useState(false);
 
   // Instagram-style micro-animations: icon pops + big-heart burst over the media.
   const likeScale = useSharedValue(1);
@@ -62,6 +64,11 @@ export function PostCard({
   const burstY = useSharedValue(0);
   const likeBusy = useRef(false);
   const lastMediaTap = useRef(0);
+  const mediaTapTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => () => {
+    if (mediaTapTimer.current) clearTimeout(mediaTapTimer.current);
+  }, []);
 
   const likeIconStyle = useAnimatedStyle(() => ({
     transform: [{ scale: likeScale.value }],
@@ -134,16 +141,24 @@ export function PostCard({
     };
   }, [memory.id]);
 
-  const openComments = async () => {
-    if (!commentsOpen) {
-      try {
-        setComments(await listComments(memory.id));
-      } catch (err) {
-        toast(errMessage(err, 'Could not load comments.'));
-        return;
-      }
+  const loadComments = async (): Promise<boolean> => {
+    try {
+      setComments(await listComments(memory.id));
+      return true;
+    } catch (err) {
+      toast(errMessage(err, 'Could not load comments.'));
+      return false;
     }
+  };
+
+  const openComments = async () => {
+    if (!commentsOpen && !(await loadComments())) return;
     setCommentsOpen((v) => !v);
+  };
+
+  const openDetail = () => {
+    setDetailVisible(true);
+    void loadComments();
   };
 
   const doToggleLike = async () => {
@@ -166,26 +181,37 @@ export function PostCard({
     }
   };
 
-  // Double-tap the photo/artwork to like, just like Instagram.
+  // Single-tap the photo/artwork opens the post, double-tap likes it — like Instagram.
   const onMediaTap = () => {
     const now = Date.now();
     if (now - lastMediaTap.current < 300) {
       lastMediaTap.current = 0;
+      if (mediaTapTimer.current) {
+        clearTimeout(mediaTapTimer.current);
+        mediaTapTimer.current = null;
+      }
       if (likeBusy.current) return;
       if (!liked) void doToggleLike();
       else fireBurst();
     } else {
       lastMediaTap.current = now;
+      if (mediaTapTimer.current) clearTimeout(mediaTapTimer.current);
+      mediaTapTimer.current = setTimeout(() => {
+        mediaTapTimer.current = null;
+        openDetail();
+      }, 320);
     }
   };
 
-  const doToggleSave = async () => {
+  const doToggleSave = async (quiet = false) => {
     if (!saved) popSave();
     else dipSave();
     try {
       const next = await toggleMemorySave(memory.id);
       setSaved(next === 'saved');
-      toast(next === 'saved' ? 'Saved' : 'Removed from saved');
+      // The detail modal sits above the toast banner, so it stays quiet
+      // (the filled icon already confirms the save).
+      if (!quiet) toast(next === 'saved' ? 'Saved' : 'Removed from saved');
     } catch (err) {
       toast(errMessage(err, 'Could not update that save.'));
     }
@@ -223,17 +249,25 @@ export function PostCard({
   const actionColor = colors.textSoft;
 
   return (
+    <>
     <Card>
-      <Row>
-        <Avatar name={authorName} size={40} />
-        <View style={styles.headText}>
-          <P style={{ fontFamily: fonts.bodySemibold }}>{authorName}</P>
-          <Muted>{timeAgo(memory.created_at)}</Muted>
-        </View>
-        <Chip label={memory.shared ? 'Shared' : 'Private'} tone={memory.shared ? 'green' : 'neutral'} />
-      </Row>
-      {memory.title ? <P style={[styles.title, { fontFamily: fonts.displayBold }]}>{memory.title}</P> : null}
-      <P>{memory.body}</P>
+      <Pressable
+        onPress={openDetail}
+        style={styles.opener}
+        accessibilityRole="button"
+        accessibilityLabel="Open post"
+      >
+        <Row>
+          <Avatar name={authorName} size={40} />
+          <View style={styles.headText}>
+            <P style={{ fontFamily: fonts.bodySemibold }}>{authorName}</P>
+            <Muted>{timeAgo(memory.created_at)}</Muted>
+          </View>
+          <Chip label={memory.shared ? 'Shared' : 'Private'} tone={memory.shared ? 'green' : 'neutral'} />
+        </Row>
+        {memory.title ? <P style={[styles.title, { fontFamily: fonts.displayBold }]}>{memory.title}</P> : null}
+        <P>{memory.body}</P>
+      </Pressable>
       {tags.length > 0 && onTagPress ? (
         <Row style={styles.tags}>
           {tags.map((t) => (
@@ -274,7 +308,7 @@ export function PostCard({
           <MessageCircle size={19} color={actionColor} />
           <Muted>{commentCount}</Muted>
         </Pressable>
-        <Pressable onPress={doToggleSave} style={styles.action}>
+        <Pressable onPress={() => void doToggleSave()} style={styles.action}>
           <Animated.View style={saveIconStyle}>
             <Bookmark
               size={19}
@@ -324,6 +358,24 @@ export function PostCard({
           </Row>
         </View>
       )}
+      <PostDetailModal
+        visible={detailVisible}
+        memory={memory}
+        authorName={authorName}
+        photoUrls={photoUrls}
+        liked={liked}
+        likeCount={likeCount}
+        saved={saved}
+        commentCount={commentCount}
+        comments={comments}
+        draft={draft}
+        onDraftChange={setDraft}
+        onToggleLike={() => void doToggleLike()}
+        onToggleSave={() => void doToggleSave(true)}
+        onPostComment={() => void postComment()}
+        onRemoveComment={removeComment}
+        onClose={() => setDetailVisible(false)}
+      />
       <ReportDialog target={report} onClose={() => setReport(null)} onFiled={() => toast('Report filed — thank you')} />
       <ConfirmDialog
         visible={confirmComment !== null}
@@ -339,10 +391,12 @@ export function PostCard({
         onCancel={() => setConfirmComment(null)}
       />
     </Card>
+    </>
   );
 }
 
 const styles = StyleSheet.create({
+  opener: { gap: 10 },
   headText: { flex: 1 },
   title: { fontSize: 16 },
   tags: { flexWrap: 'wrap' },
