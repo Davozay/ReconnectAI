@@ -130,8 +130,12 @@ automatically from Expo's error tickets.
 
 ## Suggested next steps
 
-1. EAS Build profiles (`eas.json`) for TestFlight / Play internal tracks.
-2. Badge counts (server-computed unread totals per push).
+1. Badge counts (server-computed unread totals per push).
+
+Builds run through EAS (`eas.json`): `development` for day-to-day device
+testing, `preview` for internal test builds, `production` (auto-incrementing
+build numbers) for TestFlight / Play tracks. First link the project once with
+`npx eas-cli@latest init`, then e.g. `eas build --profile preview`.
 
 App icons/splash are generated from `../assets/reconnect-ai.png` (repo root)
 via `npm run icons` (`scripts/generate-icons.js`); re-run it after any rebrand.

@@ -34,6 +34,17 @@
         }
       ],
       "expo-secure-store"
-    ]
+    ],
+    "extra": {
+      "router": {
+        "asyncRoutes": {
+          "web": true
+        }
+      },
+      "eas": {
+        "projectId": "5e96d49a-57b3-4de5-8834-2846c42e4a8f"
+      }
+    },
+    "owner": "davozay"
   }
 }
